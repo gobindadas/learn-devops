@@ -1,0 +1,206 @@
+{
+  "policies": [
+    {
+      "name": "require-tags-on-resource-groups",
+      "displayName": "Require tags on resource groups",
+      "description": "Denies creation or update of resource groups that are missing the required 'Environment' and 'Owner' tags. Enforces consistent tagging for cost allocation, ownership tracking, and automation.",
+      "mode": "All",
+      "parameters": {
+        "requiredTag1": {
+          "type": "String",
+          "metadata": {
+            "displayName": "First required tag name",
+            "description": "Name of the first tag that must be present on all resource groups"
+          },
+          "defaultValue": "Environment"
+        },
+        "requiredTag2": {
+          "type": "String",
+          "metadata": {
+            "displayName": "Second required tag name",
+            "description": "Name of the second tag that must be present on all resource groups"
+          },
+          "defaultValue": "Owner"
+        }
+      },
+      "policyRule": {
+        "if": {
+          "allOf": [
+            {
+              "field": "type",
+              "equals": "Microsoft.Resources/subscriptions/resourceGroups"
+            },
+            {
+              "anyOf": [
+                {
+                  "field": "[concat('tags[', parameters('requiredTag1'), ']')]",
+                  "exists": "false"
+                },
+                {
+                  "field": "[concat('tags[', parameters('requiredTag2'), ']')]",
+                  "exists": "false"
+                }
+              ]
+            }
+          ]
+        },
+        "then": {
+          "effect": "deny"
+        }
+      }
+    },
+    {
+      "name": "allowed-locations",
+      "displayName": "Allowed locations for resources",
+      "description": "Restricts resource deployment to an approved list of Azure regions. Use this to enforce data residency requirements and reduce latency by keeping resources in expected geographies.",
+      "mode": "Indexed",
+      "parameters": {
+        "allowedLocations": {
+          "type": "Array",
+          "metadata": {
+            "displayName": "Allowed locations",
+            "description": "The list of Azure regions where resources can be deployed",
+            "strongType": "location"
+          },
+          "defaultValue": [
+            "eastus",
+            "eastus2",
+            "westus2",
+            "centralus",
+            "westeurope",
+            "northeurope"
+          ]
+        }
+      },
+      "policyRule": {
+        "if": {
+          "allOf": [
+            {
+              "field": "location",
+              "notIn": "[parameters('allowedLocations')]"
+            },
+            {
+              "field": "location",
+              "notEquals": "global"
+            },
+            {
+              "field": "type",
+              "notEquals": "Microsoft.Resources/subscriptions/resourceGroups"
+            }
+          ]
+        },
+        "then": {
+          "effect": "deny"
+        }
+      }
+    },
+    {
+      "name": "deny-public-ip-addresses",
+      "displayName": "Deny public IP addresses",
+      "description": "Prevents creation of public IP address resources. Forces traffic through controlled egress points such as Azure Firewall, NAT Gateway, or Application Gateway to reduce attack surface.",
+      "mode": "Indexed",
+      "parameters": {
+        "effect": {
+          "type": "String",
+          "metadata": {
+            "displayName": "Effect",
+            "description": "Deny or Audit the creation of public IP resources"
+          },
+          "allowedValues": [
+            "Deny",
+            "Audit",
+            "Disabled"
+          ],
+          "defaultValue": "Deny"
+        }
+      },
+      "policyRule": {
+        "if": {
+          "field": "type",
+          "equals": "Microsoft.Network/publicIPAddresses"
+        },
+        "then": {
+          "effect": "[parameters('effect')]"
+        }
+      }
+    },
+    {
+      "name": "require-storage-encryption",
+      "displayName": "Require encryption on storage accounts",
+      "description": "Denies creation of storage accounts that do not have encryption enabled with Microsoft-managed keys (default) or customer-managed keys. Ensures data-at-rest encryption for compliance with security baselines.",
+      "mode": "Indexed",
+      "parameters": {
+        "effect": {
+          "type": "String",
+          "metadata": {
+            "displayName": "Effect",
+            "description": "Deny or Audit storage accounts without proper encryption"
+          },
+          "allowedValues": [
+            "Deny",
+            "Audit",
+            "Disabled"
+          ],
+          "defaultValue": "Deny"
+        }
+      },
+      "policyRule": {
+        "if": {
+          "allOf": [
+            {
+              "field": "type",
+              "equals": "Microsoft.Storage/storageAccounts"
+            },
+            {
+              "anyOf": [
+                {
+                  "field": "Microsoft.Storage/storageAccounts/encryption.services.blob.enabled",
+                  "notEquals": "true"
+                },
+                {
+                  "field": "Microsoft.Storage/storageAccounts/encryption.services.file.enabled",
+                  "notEquals": "true"
+                }
+              ]
+            }
+          ]
+        },
+        "then": {
+          "effect": "[parameters('effect')]"
+        }
+      }
+    },
+    {
+      "name": "audit-vms-without-managed-identity",
+      "displayName": "Audit virtual machines without managed identity",
+      "description": "Audits virtual machines that do not have a managed identity (system-assigned or user-assigned) configured. Managed identities eliminate the need for stored credentials and enable secure access to Azure services via Azure AD / Entra ID authentication.",
+      "mode": "Indexed",
+      "parameters": {},
+      "policyRule": {
+        "if": {
+          "allOf": [
+            {
+              "field": "type",
+              "equals": "Microsoft.Compute/virtualMachines"
+            },
+            {
+              "anyOf": [
+                {
+                  "field": "identity.type",
+                  "exists": "false"
+                },
+                {
+                  "field": "identity.type",
+                  "equals": "None"
+                }
+              ]
+            }
+          ]
+        },
+        "then": {
+          "effect": "audit"
+        }
+      }
+    }
+  ]
+}

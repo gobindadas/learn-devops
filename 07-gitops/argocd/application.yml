@@ -1,0 +1,268 @@
+# =============================================================================
+# ArgoCD Application
+# =============================================================================
+#
+# An Application in ArgoCD represents a deployed instance of a manifest
+# from a Git repository into a target Kubernetes cluster and namespace.
+#
+# This manifest defines:
+#   - Where to find the manifests (source repository, path, revision)
+#   - Where to deploy them (destination cluster and namespace)
+#   - How to sync them (automated vs manual, prune, self-heal)
+#   - How to handle drift and retries
+#
+# Apply with:
+#   kubectl apply -f application.yml -n argocd
+#
+# Or via CLI:
+#   argocd app create -f application.yml
+#
+# =============================================================================
+
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  # Name must be unique within the ArgoCD namespace
+  name: frontend-app
+
+  # ArgoCD applications must live in the argocd namespace
+  # (unless you configure ArgoCD for apps-in-any-namespace)
+  namespace: argocd
+
+  labels:
+    app.kubernetes.io/name: frontend
+    app.kubernetes.io/part-of: ecommerce-platform
+    app.kubernetes.io/managed-by: argocd
+    team: frontend
+    environment: staging
+
+  annotations:
+    # Notifications: send alerts to Slack when sync succeeds or fails
+    # Requires the ArgoCD Notifications controller to be installed
+    notifications.argoproj.io/subscribe.on-sync-succeeded.slack: deployments
+    notifications.argoproj.io/subscribe.on-sync-failed.slack: deployments-alerts
+    notifications.argoproj.io/subscribe.on-health-degraded.slack: deployments-alerts
+
+  # Finalizers control what happens when you delete the Application resource.
+  # With this finalizer, deleting the Application also deletes the deployed
+  # resources from the target cluster (cascade delete).
+  # Remove this finalizer if you want to delete the Application without
+  # affecting the running workloads.
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+
+spec:
+  # ---------------------------------------------------------------------------
+  # Project
+  # ---------------------------------------------------------------------------
+  # The AppProject this application belongs to. Projects provide RBAC and
+  # restrict which repos, clusters, and resources an application can use.
+  # "default" is the built-in project with no restrictions.
+  # See project.yml for a custom project definition.
+  project: ecommerce
+
+  # ---------------------------------------------------------------------------
+  # Source: Where to find the Kubernetes manifests
+  # ---------------------------------------------------------------------------
+  source:
+    # Git repository URL containing the manifests
+    repoURL: https://github.com/your-org/gitops-repo.git
+
+    # Which branch, tag, or commit to deploy.
+    # Use a branch name for continuous deployment (e.g., "main")
+    # Use a tag for release-based deployment (e.g., "v1.2.3")
+    # Use a commit SHA for exact pinning (e.g., "abc123def456")
+    targetRevision: main
+
+    # Path within the repository where manifests are located.
+    # This points to a Kustomize overlay for the staging environment.
+    path: apps/frontend/overlays/staging
+
+    # -------------------------------------------------------------------------
+    # Kustomize-specific configuration (use this OR helm, not both)
+    # -------------------------------------------------------------------------
+    # Uncomment if your path contains a kustomization.yaml
+    # kustomize:
+    #   # Override the image tag without editing kustomization.yaml
+    #   images:
+    #     - frontend=registry.example.com/frontend:v1.2.3
+    #
+    #   # Add a prefix/suffix to all resource names
+    #   namePrefix: staging-
+    #
+    #   # Add common labels to all resources
+    #   commonLabels:
+    #     environment: staging
+
+    # -------------------------------------------------------------------------
+    # Helm-specific configuration (use this OR kustomize, not both)
+    # -------------------------------------------------------------------------
+    # Uncomment if your path contains a Helm chart
+    # helm:
+    #   # Release name for the Helm chart
+    #   releaseName: frontend
+    #
+    #   # Override values inline
+    #   values: |
+    #     replicaCount: 3
+    #     image:
+    #       repository: registry.example.com/frontend
+    #       tag: v1.2.3
+    #     ingress:
+    #       enabled: true
+    #       hostname: frontend.staging.example.com
+    #
+    #   # Or reference a values file from the repository
+    #   valueFiles:
+    #     - values-staging.yaml
+    #
+    #   # Individual parameter overrides (takes precedence over values files)
+    #   parameters:
+    #     - name: image.tag
+    #       value: v1.2.3
+
+  # ---------------------------------------------------------------------------
+  # Multiple Sources (ArgoCD 2.6+)
+  # ---------------------------------------------------------------------------
+  # Use "sources" (plural) instead of "source" when you need to combine
+  # manifests from multiple repositories -- for example, a Helm chart from
+  # one repo with values from another.
+  #
+  # sources:
+  #   - repoURL: https://charts.example.com
+  #     chart: frontend
+  #     targetRevision: 3.2.1
+  #     helm:
+  #       valueFiles:
+  #         - $values/apps/frontend/values-staging.yaml
+  #   - repoURL: https://github.com/your-org/gitops-repo.git
+  #     targetRevision: main
+  #     ref: values    # This ref is used as $values above
+
+  # ---------------------------------------------------------------------------
+  # Destination: Where to deploy the manifests
+  # ---------------------------------------------------------------------------
+  destination:
+    # Target cluster API server URL.
+    # "https://kubernetes.default.svc" refers to the cluster where ArgoCD
+    # itself is running (the "in-cluster" target).
+    # For remote clusters, register them first:
+    #   argocd cluster add <context-name>
+    server: https://kubernetes.default.svc
+
+    # Target namespace. ArgoCD will create it if the Application has
+    # CreateNamespace=true in syncOptions (see below).
+    namespace: frontend-staging
+
+  # ---------------------------------------------------------------------------
+  # Sync Policy
+  # ---------------------------------------------------------------------------
+  syncPolicy:
+    # Automated sync: ArgoCD will automatically apply changes when it
+    # detects drift between Git and the live cluster state.
+    # Remove this block for manual sync (you trigger syncs via UI or CLI).
+    automated:
+      # Prune: delete resources that exist in the cluster but have been
+      # removed from Git. Without this, ArgoCD will only add/update
+      # resources, never delete them.
+      prune: true
+
+      # Self-heal: if someone manually modifies a resource in the cluster
+      # (e.g., via kubectl edit), ArgoCD will automatically revert it to
+      # match the Git state. This enforces GitOps discipline.
+      selfHeal: true
+
+      # Allow empty: permit syncing an application that has zero manifests.
+      # Useful for bootstrapping. Default is false.
+      allowEmpty: false
+
+    # Sync options: fine-grained control over how syncs are performed
+    syncOptions:
+      # Create the target namespace if it does not exist
+      - CreateNamespace=true
+
+      # Validate manifests against the Kubernetes API schema before applying.
+      # Set to false if using CRDs that aren't yet installed.
+      - Validate=true
+
+      # PrunePropagationPolicy controls how pruned resources are deleted.
+      # "foreground" waits for dependents to be deleted first.
+      # Options: foreground, background, orphan
+      - PrunePropagationPolicy=foreground
+
+      # PruneLast: prune (delete) resources only after all other resources
+      # have been synced and are healthy. Prevents downtime from premature
+      # deletion.
+      - PruneLast=true
+
+      # ApplyOutOfSyncOnly: only apply resources that are out of sync,
+      # rather than re-applying everything on each sync. Reduces load on
+      # the API server for large applications.
+      - ApplyOutOfSyncOnly=true
+
+      # ServerSideApply: use server-side apply instead of client-side apply.
+      # Better conflict detection and handling for shared fields.
+      # Recommended for ArgoCD 2.5+.
+      - ServerSideApply=true
+
+      # RespectIgnoreDifferences: use the ignoreDifferences config when
+      # calculating the sync status (not just the diff display).
+      - RespectIgnoreDifferences=true
+
+    # Retry: configure automatic retries for failed syncs
+    retry:
+      # Maximum number of retry attempts. Set to 0 for no retries.
+      limit: 5
+      backoff:
+        # Initial delay between retries
+        duration: 5s
+        # Multiplier for exponential backoff (5s, 10s, 20s, 40s, 80s)
+        factor: 2
+        # Maximum delay between retries
+        maxDuration: 3m
+
+  # ---------------------------------------------------------------------------
+  # Ignore Differences
+  # ---------------------------------------------------------------------------
+  # Some fields in Kubernetes resources are modified by controllers at runtime
+  # and should not be considered "drift." Listing them here prevents ArgoCD
+  # from showing the resource as OutOfSync.
+  ignoreDifferences:
+    # HPA manages the replica count -- don't fight it
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/replicas
+
+    # Webhooks and controllers often inject/modify labels and annotations
+    - group: ""
+      kind: Service
+      jsonPointers:
+        - /metadata/annotations
+
+    # Cluster-assigned fields that change on every apply
+    - group: admissionregistration.k8s.io
+      kind: MutatingWebhookConfiguration
+      jqPathExpressions:
+        - .webhooks[]?.clientConfig.caBundle
+
+    # Ignore status fields (they are always server-managed)
+    - group: "*"
+      kind: "*"
+      managedFieldsManagers:
+        - kube-controller-manager
+
+  # ---------------------------------------------------------------------------
+  # Resource Tracking
+  # ---------------------------------------------------------------------------
+  # ArgoCD tracks which resources belong to which Application. The default
+  # method uses the "app.kubernetes.io/instance" label. You can also use
+  # annotations (which avoids label collisions with other tools).
+  # This is typically configured at the ArgoCD level, not per-app.
+
+  # ---------------------------------------------------------------------------
+  # Revision History Limit
+  # ---------------------------------------------------------------------------
+  # How many previous sync revisions to keep. Older history is pruned.
+  # Reduces etcd storage usage in clusters with many applications.
+  revisionHistoryLimit: 10

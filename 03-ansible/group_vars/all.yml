@@ -1,0 +1,123 @@
+# =============================================================================
+# Group Variables: all
+# =============================================================================
+#
+# Variables defined here apply to EVERY host in the inventory. This is the
+# place for organization-wide defaults.
+#
+# Enterprise pattern: Use group_vars/ directory rather than inline vars in
+# the inventory file. This keeps your inventory clean and your variables
+# organized and version-controlled.
+#
+# Variable precedence (lowest to highest):
+#   1. Role defaults (roles/common/defaults/main.yml)
+#   2. Inventory group_vars (this file)
+#   3. Inventory host_vars
+#   4. Playbook vars
+#   5. Extra vars (--extra-vars on command line) -- always wins
+#
+# For secrets, use a separate encrypted file:
+#   group_vars/all/vault.yml (encrypted with ansible-vault)
+# Reference secrets with a "vault_" prefix:
+#   db_password: "{{ vault_db_password }}"
+# =============================================================================
+---
+
+# --------------------------------------------------------------------------
+# Organization
+# --------------------------------------------------------------------------
+org_name: "Example Corp"
+org_domain: "example.com"
+environment: "production"  # Override in staging/dev group_vars
+
+# --------------------------------------------------------------------------
+# Common Packages
+# --------------------------------------------------------------------------
+# Packages that should be installed on every server.
+common_packages:
+  - vim
+  - curl
+  - wget
+  - git
+  - unzip
+  - htop
+  - tmux
+  - jq           # JSON processing (essential for scripts)
+  - tree
+  - net-tools    # ifconfig, netstat (debugging)
+  - bind-utils   # dig, nslookup (DNS debugging)
+  - rsync
+  - python3-pip  # Required for some Ansible modules
+
+# --------------------------------------------------------------------------
+# Time Synchronization
+# --------------------------------------------------------------------------
+# Enterprise pattern: All servers must use the same time source. Time skew
+# causes TLS failures, log correlation problems, and database replication
+# issues. Use internal NTP servers when available.
+timezone: "UTC"
+ntp_servers:
+  - 0.pool.ntp.org
+  - 1.pool.ntp.org
+  - 2.pool.ntp.org
+  - 3.pool.ntp.org
+
+# --------------------------------------------------------------------------
+# User Management
+# --------------------------------------------------------------------------
+# Define users that should exist on all servers. SSH keys are stored in
+# files/ssh_keys/ and deployed by the common role.
+admin_users:
+  - username: deploy
+    comment: "Deployment Service Account"
+    groups: ["wheel"]  # wheel group has sudo access on RHEL/CentOS
+    shell: /bin/bash
+    state: present
+  - username: ansible
+    comment: "Ansible Automation Account"
+    groups: ["wheel"]
+    shell: /bin/bash
+    state: present
+
+# --------------------------------------------------------------------------
+# Security
+# --------------------------------------------------------------------------
+# These are referenced by the security-hardening playbook and common role.
+ssh_port: 22
+enable_firewall: true
+selinux_state: enforcing  # Keep SELinux enforcing in production
+
+# --------------------------------------------------------------------------
+# Monitoring
+# --------------------------------------------------------------------------
+# Node exporter runs on every host to expose system metrics.
+node_exporter_port: 9100
+prometheus_server: "monitor01.example.com"
+
+# --------------------------------------------------------------------------
+# Logging
+# --------------------------------------------------------------------------
+# Central syslog server for log aggregation.
+# Enterprise pattern: Send all logs to a central location for analysis,
+# alerting, and compliance.
+syslog_server: "logserver.example.com"
+syslog_port: 514
+syslog_protocol: "tcp"  # TCP is more reliable than UDP for log shipping
+
+# --------------------------------------------------------------------------
+# DNS
+# --------------------------------------------------------------------------
+dns_servers:
+  - 10.0.0.2
+  - 10.0.0.3
+dns_search_domains:
+  - "example.com"
+  - "internal.example.com"
+
+# --------------------------------------------------------------------------
+# Proxy (if required in your environment)
+# --------------------------------------------------------------------------
+# Uncomment if your servers access the internet through a proxy.
+# http_proxy: "http://proxy.example.com:3128"
+# https_proxy: "http://proxy.example.com:3128"
+# no_proxy: "localhost,127.0.0.1,.example.com"

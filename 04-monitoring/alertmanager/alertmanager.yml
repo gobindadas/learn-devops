@@ -1,0 +1,259 @@
+# =============================================================================
+# Alertmanager Configuration
+# =============================================================================
+#
+# Alertmanager receives alerts from Prometheus and handles:
+#   1. Deduplication  -- Merge duplicate alerts into one notification
+#   2. Grouping       -- Batch related alerts into a single notification
+#   3. Routing        -- Send alerts to the right team via the right channel
+#   4. Silencing      -- Temporarily suppress known alerts during maintenance
+#   5. Inhibition     -- Suppress less important alerts when critical ones fire
+#
+# Alert Fatigue Prevention:
+# -------------------------
+# The routing tree below implements a severity-based strategy:
+#   - critical  --> PagerDuty (pages the on-call engineer immediately)
+#   - warning   --> Slack (team reviews in working hours)
+#   - info      --> Email (daily digest, no urgency)
+#
+# This prevents waking up on-call engineers for non-critical issues.
+#
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Global Settings
+# -----------------------------------------------------------------------------
+global:
+  # How long to wait before sending a notification about an alert that has been
+  # resolved. This prevents flapping alerts from generating "firing/resolved"
+  # spam. If an alert resolves within this window, no "resolved" message is sent.
+  resolve_timeout: 5m
+
+  # SMTP settings for email notifications.
+  # Replace with your actual SMTP server details.
+  smtp_smarthost: "smtp.example.com:587"
+  smtp_from: "alertmanager@example.com"
+  smtp_auth_username: "alertmanager@example.com"
+  # In production, use a secrets manager or environment variable.
+  # Never commit real passwords to version control.
+  smtp_auth_password: "REPLACE_WITH_REAL_PASSWORD"
+  smtp_require_tls: true
+
+  # Slack API URL for incoming webhooks.
+  # Create one at: https://api.slack.com/messaging/webhooks
+  slack_api_url: "https://hooks.slack.com/services/REPLACE/WITH/REAL_WEBHOOK_URL"
+
+  # PagerDuty integration URL (default, rarely needs changing)
+  pagerduty_url: "https://events.pagerduty.com/v2/enqueue"
+
+# -----------------------------------------------------------------------------
+# Notification Templates
+# -----------------------------------------------------------------------------
+# Custom templates for notification formatting. These Go template files define
+# how alert messages look in Slack, email, etc.
+templates:
+  - "/etc/alertmanager/templates/*.tmpl"
+
+# -----------------------------------------------------------------------------
+# Routing Tree
+# -----------------------------------------------------------------------------
+# The route tree determines which receiver handles each alert. Alerts flow
+# from the top-level route down through child routes. The first matching
+# child route wins.
+#
+# Think of it like a mail sorting system:
+#   1. All mail arrives at the top
+#   2. Rules sort it into bins (critical, warning, info)
+#   3. Each bin goes to a different destination
+#
+route:
+  # ---- Top-Level Route (Default) ----
+  # This catches any alert that does not match a child route.
+
+  # Group alerts by these labels. Alerts with the same alertname and cluster
+  # are batched into a single notification. This prevents getting 50 separate
+  # "HighCpuUsage" alerts when 50 nodes spike simultaneously.
+  group_by: ["alertname", "cluster", "service"]
+
+  # How long to wait before sending the first notification for a new group.
+  # This gives time for related alerts to arrive so they can be grouped.
+  group_wait: 30s
+
+  # How long to wait before sending notifications about new alerts added to
+  # an existing group. Prevents rapid-fire updates.
+  group_interval: 5m
+
+  # How often to re-send a notification if an alert is still firing.
+  # 4 hours means you get reminded every 4 hours, not every 5 minutes.
+  repeat_interval: 4h
+
+  # Default receiver for alerts that do not match any child route.
+  receiver: "slack-warnings"
+
+  # ---- Child Routes ----
+  # Evaluated in order. First match wins.
+  routes:
+    # --- Critical alerts go to PagerDuty ---
+    # PagerDuty pages the on-call engineer immediately via phone/SMS.
+    # Only truly critical alerts should reach here.
+    - receiver: "pagerduty-critical"
+      match:
+        severity: "critical"
+      # Shorter repeat for critical alerts -- remind every 1 hour
+      repeat_interval: 1h
+      # Do not wait to group critical alerts -- send immediately
+      group_wait: 10s
+      group_interval: 1m
+      # Continue to also send to Slack for visibility
+      continue: true
+
+    # --- Critical alerts also go to Slack for team awareness ---
+    - receiver: "slack-critical"
+      match:
+        severity: "critical"
+      repeat_interval: 1h
+
+    # --- Warning alerts go to Slack ---
+    # The team reviews these during working hours.
+    - receiver: "slack-warnings"
+      match:
+        severity: "warning"
+      repeat_interval: 4h
+
+    # --- Info alerts go to email ---
+    # Low-priority notifications that can be reviewed in daily digests.
+    - receiver: "email-info"
+      match:
+        severity: "info"
+      # Only repeat info alerts once per day
+      repeat_interval: 24h
+
+    # --- Team-based routing ---
+    # You can also route by team label. Infrastructure alerts go to the
+    # infra Slack channel, application alerts to the backend channel.
+    - receiver: "slack-infrastructure"
+      match:
+        team: "infrastructure"
+      continue: false
+
+# -----------------------------------------------------------------------------
+# Inhibition Rules
+# -----------------------------------------------------------------------------
+# Inhibition suppresses less important alerts when more important ones are
+# already firing. This prevents alert storms.
+#
+# Example: If a node is completely down (critical), suppress the warning alerts
+# about high CPU and high memory on that same node -- they are redundant.
+#
+inhibit_rules:
+  # If a critical alert is firing, suppress warnings for the same alertname
+  # on the same instance. Example: CriticalCpuUsage suppresses HighCpuUsage.
+  - source_match:
+      severity: "critical"
+    target_match:
+      severity: "warning"
+    # Only inhibit if these labels match between source and target
+    equal: ["alertname", "instance"]
+
+  # If ApplicationDown is firing, suppress HighErrorRate and HighLatencyP99
+  # for the same job. If the app is down, errors and latency alerts are noise.
+  - source_match:
+      alertname: "ApplicationDown"
+    target_match_re:
+      alertname: "HighErrorRate|CriticalErrorRate|HighLatencyP99|LowTraffic"
+    equal: ["job"]
+
+  # If the node is down, suppress all infrastructure alerts for that instance
+  - source_match:
+      alertname: "NodeDown"
+    target_match_re:
+      alertname: "HighCpu.*|HighMemory.*|DiskSpace.*"
+    equal: ["instance"]
+
+# -----------------------------------------------------------------------------
+# Receivers
+# -----------------------------------------------------------------------------
+# Receivers define how to send notifications. Each receiver can have multiple
+# notification channels (Slack + email, for example).
+#
+receivers:
+  # --- PagerDuty for critical alerts ---
+  - name: "pagerduty-critical"
+    pagerduty_configs:
+      - service_key: "REPLACE_WITH_PAGERDUTY_SERVICE_KEY"
+        severity: "critical"
+        # Include useful details in the PagerDuty incident
+        description: '{{ .CommonAnnotations.summary }}'
+        details:
+          firing: '{{ template "pagerduty.default.description" . }}'
+          num_firing: '{{ .Alerts.Firing | len }}'
+          num_resolved: '{{ .Alerts.Resolved | len }}'
+
+  # --- Slack for critical alerts (visibility for the whole team) ---
+  - name: "slack-critical"
+    slack_configs:
+      - channel: "#alerts-critical"
+        send_resolved: true
+        # Use a red color for critical alerts
+        color: '{{ if eq .Status "firing" }}danger{{ else }}good{{ end }}'
+        title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+        text: >-
+          *Alert:* {{ .CommonAnnotations.summary }}
+
+          *Description:* {{ .CommonAnnotations.description }}
+
+          *Severity:* {{ .CommonLabels.severity }}
+
+          *Runbook:* {{ .CommonAnnotations.runbook_url }}
+        # Icon and username for the Slack bot
+        icon_emoji: ":rotating_light:"
+        username: "AlertManager"
+
+  # --- Slack for warning alerts ---
+  - name: "slack-warnings"
+    slack_configs:
+      - channel: "#alerts-warnings"
+        send_resolved: true
+        color: '{{ if eq .Status "firing" }}warning{{ else }}good{{ end }}'
+        title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+        text: >-
+          *Alert:* {{ .CommonAnnotations.summary }}
+
+          *Description:* {{ .CommonAnnotations.description }}
+
+          *Severity:* {{ .CommonLabels.severity }}
+
+          *Runbook:* {{ .CommonAnnotations.runbook_url }}
+        icon_emoji: ":warning:"
+        username: "AlertManager"
+
+  # --- Slack for infrastructure team ---
+  - name: "slack-infrastructure"
+    slack_configs:
+      - channel: "#infra-alerts"
+        send_resolved: true
+        color: '{{ if eq .Status "firing" }}warning{{ else }}good{{ end }}'
+        title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+        text: >-
+          *Alert:* {{ .CommonAnnotations.summary }}
+
+          *Instance:* {{ .CommonLabels.instance }}
+
+          *Runbook:* {{ .CommonAnnotations.runbook_url }}
+        icon_emoji: ":gear:"
+        username: "AlertManager-Infra"
+
+  # --- Email for informational alerts ---
+  - name: "email-info"
+    email_configs:
+      - to: "devops-team@example.com"
+        send_resolved: true
+        # HTML email body with alert details
+        html: |
+          <h2>{{ .CommonLabels.alertname }}</h2>
+          <p><strong>Status:</strong> {{ .Status }}</p>
+          <p><strong>Summary:</strong> {{ .CommonAnnotations.summary }}</p>
+          <p><strong>Description:</strong> {{ .CommonAnnotations.description }}</p>
+          <p><a href="{{ .CommonAnnotations.runbook_url }}">Runbook</a></p>
+        headers:
+          Subject: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'

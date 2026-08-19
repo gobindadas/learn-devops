@@ -1,0 +1,132 @@
+# =============================================================================
+# Ansible Vault Example
+# =============================================================================
+#
+# Ansible Vault encrypts sensitive data so you can safely commit it to version
+# control. Vault can encrypt entire files or individual variable values.
+#
+# =============================================================================
+# COMMON VAULT COMMANDS
+# =============================================================================
+#
+# Create a new encrypted file:
+#   ansible-vault create secrets.yml
+#
+# Encrypt an existing file:
+#   ansible-vault encrypt secrets.yml
+#
+# Decrypt a file (view plaintext):
+#   ansible-vault decrypt secrets.yml
+#
+# View encrypted file without decrypting on disk:
+#   ansible-vault view secrets.yml
+#
+# Edit an encrypted file (decrypts in memory, re-encrypts on save):
+#   ansible-vault edit secrets.yml
+#
+# Re-key (change the encryption password):
+#   ansible-vault rekey secrets.yml
+#
+# Run a playbook that uses vault-encrypted variables:
+#   ansible-playbook playbook.yml --ask-vault-pass
+#   ansible-playbook playbook.yml --vault-password-file .vault_password
+#
+# =============================================================================
+# STRATEGY 1: Encrypted Variable File
+# =============================================================================
+#
+# The most common pattern. Create a file with sensitive variables, then
+# encrypt the entire file with ansible-vault encrypt.
+#
+# Enterprise pattern: Keep vault-encrypted files in group_vars/ alongside
+# their unencrypted counterparts. Name the encrypted file with a "vault_"
+# prefix so it is obvious which files contain secrets.
+#
+# Example structure:
+#   group_vars/
+#     all.yml            # Non-sensitive variables (plaintext)
+#     all/
+#       vault.yml        # Sensitive variables (encrypted)
+#
+# In the plaintext file, reference vault variables with a "vault_" prefix:
+#   db_password: "{{ vault_db_password }}"
+#
+# This way, you can grep for variable names without decrypting vault files.
+
+# Below is what the file would look like BEFORE encryption.
+# After running `ansible-vault encrypt vault-example.yml`, the contents
+# become an encrypted blob that is safe to commit to version control.
+
+# --- Secrets (encrypt this file with: ansible-vault encrypt vault-example.yml) ---
+vault_db_password: "SuperSecretDBPassword123!"
+vault_api_key: "sk-abc123def456ghi789"
+vault_ssl_private_key: |
+  -----BEGIN RSA PRIVATE KEY-----
+  MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF...
+  (this would be the actual private key content)
+  -----END RSA PRIVATE KEY-----
+vault_grafana_password: "GrafanaAdmin456!"
+vault_smtp_password: "MailServerPass789!"
+
+# =============================================================================
+# STRATEGY 2: Inline Encrypted Variables (encrypt_string)
+# =============================================================================
+#
+# You can encrypt individual values rather than entire files. This is useful
+# when you want most variables visible but a few are sensitive.
+#
+# Encrypt a single string:
+#   ansible-vault encrypt_string 'SuperSecretPassword' --name 'db_password'
+#
+# This produces output like:
+#   db_password: !vault |
+#     $ANSIBLE_VAULT;1.1;AES256
+#     62313365396662343061393464336163383764316462...
+#
+# Paste that directly into any YAML variable file.
+
+# Example of what an inline-encrypted variable looks like in a playbook:
+# db_password: !vault |
+#   $ANSIBLE_VAULT;1.1;AES256
+#   62313365396662343061393464336163383764316462393462353666373133...
+#   3432613931356432373065633362316335623766356233300a306564363039...
+
+# =============================================================================
+# STRATEGY 3: Multiple Vault IDs (Enterprise)
+# =============================================================================
+#
+# In large organizations, different teams manage different secrets. Vault IDs
+# let you use multiple passwords for different sets of secrets.
+#
+# Encrypt with a vault ID:
+#   ansible-vault encrypt --vault-id dev@prompt secrets-dev.yml
+#   ansible-vault encrypt --vault-id prod@prompt secrets-prod.yml
+#
+# Use multiple vault IDs at runtime:
+#   ansible-playbook site.yml \
+#     --vault-id dev@dev-vault-pass.txt \
+#     --vault-id prod@prod-vault-pass.txt
+#
+# =============================================================================
+# BEST PRACTICES
+# =============================================================================
+#
+# 1. NEVER commit the vault password file. Add it to .gitignore:
+#      echo '.vault_password' >> .gitignore
+#
+# 2. Use a "vault_" prefix for encrypted variable names so you can trace
+#    where secrets come from without decrypting:
+#      # In group_vars/all.yml (plaintext):
+#      db_password: "{{ vault_db_password }}"
+#      # In group_vars/all/vault.yml (encrypted):
+#      vault_db_password: "actual_secret_value"
+#
+# 3. Store the vault password in a secrets manager (HashiCorp Vault, AWS
+#    Secrets Manager) and use a script as the password file:
+#      vault_password_file = scripts/get-vault-pass.sh
+#
+# 4. Rotate vault passwords periodically with `ansible-vault rekey`.
+#
+# 5. In CI/CD pipelines, pass the vault password via environment variable:
+#      export ANSIBLE_VAULT_PASSWORD_FILE=<(echo "$VAULT_PASS")
+#      ansible-playbook site.yml

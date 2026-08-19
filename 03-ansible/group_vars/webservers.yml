@@ -1,0 +1,97 @@
+# =============================================================================
+# Group Variables: webservers
+# =============================================================================
+#
+# Variables defined here apply only to hosts in the "webservers" group.
+# They override variables from group_vars/all.yml when there is a conflict.
+#
+# Enterprise pattern: Group-specific variables let you customize behavior
+# per server role without duplicating playbook logic. The same playbook
+# can deploy to web servers, app servers, and API gateways with different
+# configurations, all driven by group_vars.
+# =============================================================================
+---
+
+# --------------------------------------------------------------------------
+# Nginx Configuration
+# --------------------------------------------------------------------------
+nginx_version: "latest"
+nginx_worker_processes: "auto"        # auto = one worker per CPU core
+nginx_worker_connections: 2048
+nginx_keepalive_timeout: 65
+nginx_client_max_body_size: "50m"     # Maximum upload size
+nginx_server_tokens: "off"           # Hide Nginx version in headers (security)
+
+# SSL / TLS
+ssl_enabled: true
+ssl_protocols: "TLSv1.2 TLSv1.3"    # Disable older insecure protocols
+ssl_ciphers: "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384"
+ssl_prefer_server_ciphers: true
+ssl_session_timeout: "1d"
+ssl_session_cache: "shared:SSL:50m"
+
+# HSTS (HTTP Strict Transport Security)
+# Tells browsers to only use HTTPS for this domain.
+hsts_enabled: true
+hsts_max_age: 31536000  # 1 year in seconds
+
+# --------------------------------------------------------------------------
+# Web Application
+# --------------------------------------------------------------------------
+document_root: /var/www/html
+http_port: 80
+https_port: 443
+
+# Application backend (if Nginx is used as a reverse proxy)
+app_backend_host: "127.0.0.1"
+app_backend_port: 8080
+
+# --------------------------------------------------------------------------
+# Logging
+# --------------------------------------------------------------------------
+nginx_access_log: /var/log/nginx/access.log
+nginx_error_log: /var/log/nginx/error.log
+nginx_log_format: "main"
+
+# Log rotation -- keep 14 days of logs
+nginx_logrotate_days: 14
+nginx_logrotate_size: "100M"
+
+# --------------------------------------------------------------------------
+# Security Headers
+# --------------------------------------------------------------------------
+# These HTTP headers improve security for web applications.
+security_headers:
+  X-Frame-Options: "SAMEORIGIN"                # Prevent clickjacking
+  X-Content-Type-Options: "nosniff"             # Prevent MIME type sniffing
+  X-XSS-Protection: "1; mode=block"            # Enable XSS filter
+  Referrer-Policy: "strict-origin-when-cross-origin"
+  Content-Security-Policy: "default-src 'self'" # Restrict resource loading
+  Permissions-Policy: "camera=(), microphone=(), geolocation=()"
+
+# --------------------------------------------------------------------------
+# Rate Limiting
+# --------------------------------------------------------------------------
+# Protect against DDoS and brute force attacks.
+rate_limit_enabled: true
+rate_limit_requests_per_second: 10
+rate_limit_burst: 20
+
+# --------------------------------------------------------------------------
+# Firewall (overrides from all.yml)
+# --------------------------------------------------------------------------
+# Web servers need HTTP and HTTPS in addition to SSH.
+firewall_allowed_ports:
+  - "{{ http_port }}/tcp"
+  - "{{ https_port }}/tcp"
+  - "{{ ssh_port }}/tcp"
+  - "{{ node_exporter_port }}/tcp"
+
+# --------------------------------------------------------------------------
+# Additional packages for web servers
+# --------------------------------------------------------------------------
+webserver_packages:
+  - nginx
+  - openssl
+  - certbot             # Let's Encrypt client for free SSL certificates
+  - python3-certbot-nginx

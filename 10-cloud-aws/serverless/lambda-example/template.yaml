@@ -1,0 +1,299 @@
+# ---------------------------------------------------------------------------
+# AWS SAM Template -- S3 Metadata Processor
+#
+# Deploys:
+#   - Lambda function triggered by S3 PUT events
+#   - Source S3 bucket with server-side encryption
+#   - DynamoDB table for storing file metadata
+#   - CloudWatch alarm on function errors
+#   - Least-privilege IAM policy (SAM generates the execution role)
+#
+# Deploy:
+#   sam build
+#   sam deploy --guided          # first time (creates samconfig.toml)
+#   sam deploy                   # subsequent deploys
+#
+# Tear down:
+#   sam delete                   # removes the entire CloudFormation stack
+#
+# Useful flags:
+#   --no-confirm-changeset       skip confirmation prompt in CI
+#   --on-failure DELETE           auto-rollback on first-deploy failure
+# ---------------------------------------------------------------------------
+
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+
+Description: >-
+  S3 Metadata Processor -- Extracts metadata from uploaded S3 objects and
+  stores results in DynamoDB. Educational example for learn-devops.
+
+# ---------------------------------------------------------------------------
+# Parameters -- keep deployments flexible without editing the template
+# ---------------------------------------------------------------------------
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, staging, prod]
+    Description: Deployment environment (controls log level and alarm actions)
+
+  LogLevel:
+    Type: String
+    Default: INFO
+    AllowedValues: [DEBUG, INFO, WARNING, ERROR]
+    Description: Python log level for the Lambda function
+
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Email address for error alarm notifications (leave empty to skip)
+
+# ---------------------------------------------------------------------------
+# Conditions
+# ---------------------------------------------------------------------------
+Conditions:
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
+
+# ---------------------------------------------------------------------------
+# Global settings applied to all functions in this template
+# ---------------------------------------------------------------------------
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - arm64  # Graviton2 -- 20% cheaper and faster cold starts than x86
+    Timeout: 60
+    MemorySize: 256
+    # Structured logging in JSON for easier CloudWatch Insights queries
+    LoggingConfig:
+      LogFormat: JSON
+    Tags:
+      Project: learn-devops
+      Module: s3-metadata-processor
+      Environment: !Ref Environment
+      ManagedBy: SAM
+
+# ---------------------------------------------------------------------------
+# Resources
+# ---------------------------------------------------------------------------
+Resources:
+
+  # -------------------------------------------------------------------------
+  # S3 Bucket -- source for file uploads that trigger the Lambda
+  # -------------------------------------------------------------------------
+  SourceBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-source-${AWS::AccountId}"
+      # Encryption at rest -- use SSE-S3 (free) or SSE-KMS for compliance
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      # Block all public access -- defense in depth on top of bucket policy
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      # Lifecycle: move old objects to cheaper storage automatically
+      LifecycleConfiguration:
+        Rules:
+          - Id: TransitionToIA
+            Status: Enabled
+            Transitions:
+              - StorageClass: STANDARD_IA
+                TransitionInDays: 30
+              - StorageClass: GLACIER
+                TransitionInDays: 90
+      VersioningConfiguration:
+        Status: Enabled
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  # -------------------------------------------------------------------------
+  # DynamoDB Table -- stores extracted file metadata
+  # -------------------------------------------------------------------------
+  MetadataTable:
+    Type: AWS::DynamoDB::Table
+    # DeletionPolicy protects the table if the stack is accidentally deleted
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub "${AWS::StackName}-metadata"
+      BillingMode: PAY_PER_REQUEST  # On-demand: scales to zero, no capacity planning
+      AttributeDefinitions:
+        - AttributeName: pk    # "bucket/key" composite
+          AttributeType: S
+        - AttributeName: sk    # event timestamp for versioning
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      # Encryption at rest using AWS-managed key (free)
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  # -------------------------------------------------------------------------
+  # Lambda Function
+  # -------------------------------------------------------------------------
+  MetadataProcessorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-processor"
+      Description: Extracts metadata from S3 objects and stores in DynamoDB
+      Handler: handler.handler
+      CodeUri: .
+
+      # Environment variables injected at runtime
+      Environment:
+        Variables:
+          METADATA_TABLE_NAME: !Ref MetadataTable
+          LOG_LEVEL: !Ref LogLevel
+          POWERTOOLS_SERVICE_NAME: s3-metadata-processor
+
+      # S3 event trigger -- fires on every object creation
+      Events:
+        S3Upload:
+          Type: S3
+          Properties:
+            Bucket: !Ref SourceBucket
+            Events: s3:ObjectCreated:*
+            # Optional: filter by prefix/suffix to limit invocations
+            # Filter:
+            #   S3Key:
+            #     Rules:
+            #       - Name: prefix
+            #         Value: uploads/
+            #       - Name: suffix
+            #         Value: .csv
+
+      # Least-privilege IAM policies (SAM creates the execution role)
+      Policies:
+        # Read-only access to the source bucket (HeadObject, GetObject)
+        - S3ReadPolicy:
+            BucketName: !Ref SourceBucket
+        # Write access to the DynamoDB table (PutItem only)
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MetadataTable
+
+      # Dead-letter queue catches invocations that fail all retry attempts
+      DeadLetterQueue:
+        Type: SQS
+        TargetArn: !GetAtt DeadLetterQueue.Arn
+
+      # Retry: Lambda retries async invocations twice by default.
+      # S3 events are async, so failed invocations go to DLQ after 2 retries.
+      EventInvokeConfig:
+        MaximumRetryAttempts: 2
+
+  # -------------------------------------------------------------------------
+  # Dead Letter Queue -- captures failed invocations for investigation
+  # -------------------------------------------------------------------------
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-dlq"
+      # Keep failed messages for 14 days (max) to allow investigation
+      MessageRetentionPeriod: 1209600
+      # Encryption at rest
+      SqsManagedSseEnabled: true
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  # -------------------------------------------------------------------------
+  # CloudWatch Alarm -- fires when the function errors
+  # -------------------------------------------------------------------------
+  FunctionErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-errors"
+      AlarmDescription: >-
+        Fires when the metadata processor Lambda has more than 0 errors
+        in a 5-minute window.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref MetadataProcessorFunction
+      Statistic: Sum
+      Period: 300          # 5 minutes
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        !If
+          - HasAlarmEmail
+          - [!Ref AlarmTopic]
+          - []
+
+  # -------------------------------------------------------------------------
+  # SNS Topic -- delivers alarm notifications (only created if email given)
+  # -------------------------------------------------------------------------
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Condition: HasAlarmEmail
+    Properties:
+      TopicName: !Sub "${AWS::StackName}-alarms"
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlarmEmail
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  # -------------------------------------------------------------------------
+  # DLQ Alarm -- alerts when messages land in the dead letter queue
+  # -------------------------------------------------------------------------
+  DLQAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-dlq-messages"
+      AlarmDescription: Messages in the dead letter queue indicate processing failures.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt DeadLetterQueue.QueueName
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        !If
+          - HasAlarmEmail
+          - [!Ref AlarmTopic]
+          - []
+
+# ---------------------------------------------------------------------------
+# Outputs -- values useful after deployment
+# ---------------------------------------------------------------------------
+Outputs:
+  SourceBucketName:
+    Description: Upload files here to trigger processing
+    Value: !Ref SourceBucket
+
+  MetadataTableName:
+    Description: DynamoDB table where metadata is stored
+    Value: !Ref MetadataTable
+
+  FunctionArn:
+    Description: ARN of the processor Lambda function
+    Value: !GetAtt MetadataProcessorFunction.Arn
+
+  DeadLetterQueueUrl:
+    Description: URL of the dead letter queue for failed invocations
+    Value: !Ref DeadLetterQueue

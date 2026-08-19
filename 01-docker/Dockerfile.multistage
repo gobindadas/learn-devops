@@ -1,0 +1,90 @@
+# ==========================================================================
+# Dockerfile.multistage -- Production-ready multi-stage build
+# ==========================================================================
+# Multi-stage builds let you use heavyweight tools (compilers, pip, git) in
+# an earlier stage and copy only the final artifacts into a minimal runtime
+# image.  Benefits:
+#   - Smaller image  (fewer layers, no build tools)
+#   - Smaller attack surface  (less software to exploit)
+#   - Faster pulls and deploys
+#
+# .dockerignore best practices (see .dockerignore in this directory):
+#   - Exclude .git, __pycache__, .env, *.pyc, venv/, node_modules/
+#   - Exclude Dockerfiles and docker-compose.yml themselves
+#   - Exclude IDE / editor configs (.vscode/, .idea/)
+#   - A tight .dockerignore speeds up the build context transfer and
+#     prevents secrets from leaking into the image.
+# ==========================================================================
+
+
+# =============================  BUILD STAGE  ==============================
+FROM python:3.12-slim AS builder
+
+WORKDIR /build
+
+# Install build dependencies in a virtual environment so we can copy the
+# whole venv to the runtime stage cleanly.  Using a venv avoids polluting
+# the system Python and makes the COPY explicit.
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+# Copy and install requirements first for layer caching.
+COPY app/requirements.txt .
+RUN pip install --no-cache-dir --upgrade pip setuptools \
+    && pip install --no-cache-dir -r requirements.txt
+
+
+# ===========================  RUNTIME STAGE  ==============================
+FROM python:3.12-slim AS runtime
+
+# --- OCI standard labels --------------------------------------------------
+# These follow the Open Container Initiative image-spec annotation keys.
+# Tools like Trivy, Cosign, and registry UIs read these automatically.
+LABEL org.opencontainers.image.title="task-manager"
+LABEL org.opencontainers.image.description="Task Manager REST API -- production build"
+LABEL org.opencontainers.image.version="1.0.0"
+LABEL org.opencontainers.image.authors="learn-devops"
+LABEL org.opencontainers.image.source="https://github.com/learn-devops/01-docker"
+LABEL org.opencontainers.image.licenses="MIT"
+
+# --- Non-root user --------------------------------------------------------
+# Running as root inside a container is a security anti-pattern.  If an
+# attacker escapes the container, they land as root on the host (unless
+# user namespaces are configured).  Creating a dedicated user with no
+# home directory and no login shell limits blast radius.
+RUN groupadd --gid 1000 appuser \
+    && useradd --uid 1000 --gid appuser --shell /usr/sbin/nologin --no-create-home appuser
+
+WORKDIR /app
+
+# Copy the pre-built virtual environment from the builder stage.
+COPY --from=builder /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+# Copy application code.
+COPY app/ .
+
+# Change ownership to the non-root user.
+RUN chown -R appuser:appuser /app
+
+# --- Environment ----------------------------------------------------------
+ENV FLASK_ENV=production \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+EXPOSE 5000
+
+# --- Health check ---------------------------------------------------------
+# Docker (and Compose) will mark the container as "unhealthy" if this
+# command fails, enabling automatic restarts and cleaner rolling deploys.
+#   --interval   : time between probes
+#   --timeout    : max wait per probe
+#   --start-period : grace period after container start before probes count
+#   --retries    : consecutive failures before marking unhealthy
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+
+# Switch to non-root before CMD so the process never runs as root.
+USER appuser
+
+CMD ["gunicorn", "-w", "4", "-b", "0.0.0.0:5000", "server:app"]

@@ -1,0 +1,177 @@
+# =============================================================================
+# Loki Configuration
+# =============================================================================
+#
+# Loki is a log aggregation system inspired by Prometheus. Unlike Elasticsearch,
+# Loki does NOT index the full text of log lines. Instead, it only indexes
+# labels (like Prometheus labels). This makes it:
+#   - Much cheaper to operate (less storage, less CPU)
+#   - Easier to scale
+#   - Faster to ingest logs
+#
+# The trade-off: full-text search is slower because Loki must scan log chunks
+# rather than look up an index. For most operational use cases (filtering by
+# service, time range, and grep), this is fast enough.
+#
+# How Loki fits in the observability stack:
+#   - Prometheus tells you WHAT is wrong (metrics spike)
+#   - Loki tells you WHY (error messages in logs)
+#   - Together they give you the full picture
+#
+# =============================================================================
+
+# Require authentication. Set to false for local development.
+auth_enabled: false
+
+server:
+  # HTTP port for the Loki API (queries, push, health checks)
+  http_listen_port: 3100
+  # gRPC port for internal communication (used in clustered deployments)
+  grpc_listen_port: 9096
+  # Log level: debug, info, warn, error
+  log_level: info
+
+# -----------------------------------------------------------------------------
+# Common Settings
+# -----------------------------------------------------------------------------
+# Shared configuration used by multiple components.
+common:
+  # Where Loki stores its data on disk
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    instance_addr: 127.0.0.1
+    kvstore:
+      store: inmemory
+
+# -----------------------------------------------------------------------------
+# Schema Configuration
+# -----------------------------------------------------------------------------
+# Defines how Loki stores and indexes log data. The schema can evolve over
+# time -- each entry in the configs list has a "from" date. Loki uses the
+# config that matches the date of the log being stored.
+#
+# Key concepts:
+#   - Chunks: compressed blocks of log data (the actual log lines)
+#   - Index: a lookup table mapping labels to chunks (how Loki finds logs)
+schema_config:
+  configs:
+    - from: "2020-10-24"
+      # tsdb is the recommended store type (replaced boltdb-shipper)
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        # Index tables rotate on this period. 24h is standard.
+        prefix: index_
+        period: 24h
+
+# -----------------------------------------------------------------------------
+# Ingester Configuration
+# -----------------------------------------------------------------------------
+# The ingester receives log entries, builds chunks in memory, and flushes
+# them to storage. These settings control memory usage and flush behavior.
+ingester:
+  wal:
+    # Write-Ahead Log: prevents data loss if Loki crashes before flushing.
+    # Logs are written to WAL first, then to chunks.
+    enabled: true
+    dir: /loki/wal
+  lifecycler:
+    ring:
+      kvstore:
+        store: inmemory
+      replication_factor: 1
+  # How long to keep chunks in memory before flushing to storage.
+  # Longer = fewer, larger chunks = more efficient storage.
+  # Shorter = less memory usage, faster availability for queries.
+  chunk_idle_period: 1h
+  # Maximum time a chunk can stay in memory, even if it is still receiving logs
+  max_chunk_age: 1h
+  # Flush all chunks on shutdown to prevent data loss
+  chunk_target_size: 1048576
+  flush_op_timeout: 10s
+
+# -----------------------------------------------------------------------------
+# Query Range Configuration
+# -----------------------------------------------------------------------------
+# Controls how queries are split and cached.
+query_range:
+  # Enable result caching to speed up repeated queries (e.g., refreshing a
+  # Grafana dashboard every 10 seconds)
+  results_cache:
+    cache:
+      embedded_cache:
+        enabled: true
+        max_size_mb: 100
+
+# -----------------------------------------------------------------------------
+# Limits Configuration
+# -----------------------------------------------------------------------------
+# Protects Loki from being overwhelmed by too much data or too expensive queries.
+# In production, set these based on your capacity and SLOs.
+limits_config:
+  # Maximum number of label names per log stream.
+  # High cardinality (too many unique label combinations) is the most common
+  # performance problem with Loki.
+  max_label_names_per_series: 15
+
+  # Reject log entries older than this. Prevents backfilling issues.
+  reject_old_samples: true
+  reject_old_samples_max_age: 168h  # 7 days
+
+  # Maximum number of log entries returned per query
+  max_entries_limit_per_query: 5000
+
+  # Ingestion rate limits (per tenant, in bytes per second)
+  ingestion_rate_mb: 10
+  ingestion_burst_size_mb: 20
+
+  # Retention: how long to keep logs. Longer = more storage cost.
+  # 30 days is common for operational logs.
+  retention_period: 720h  # 30 days
+
+# -----------------------------------------------------------------------------
+# Compactor Configuration
+# -----------------------------------------------------------------------------
+# The compactor merges small index files into larger ones and handles retention
+# (deleting old data). Without compaction, index files accumulate and queries
+# slow down.
+compactor:
+  working_directory: /loki/compactor
+  compaction_interval: 10m
+  retention_enabled: true
+  retention_delete_delay: 2h
+  retention_delete_worker_count: 150
+  delete_request_store: filesystem
+
+# -----------------------------------------------------------------------------
+# Ruler Configuration (Alerting from Logs)
+# -----------------------------------------------------------------------------
+# Loki can evaluate LogQL alerting rules, just like Prometheus evaluates
+# PromQL rules. This lets you alert on log patterns:
+#   - "Alert if more than 10 ERROR logs per minute"
+#   - "Alert if 'OutOfMemoryError' appears in any log"
+#
+# ruler:
+#   storage:
+#     type: local
+#     local:
+#       directory: /loki/rules
+#   rule_path: /loki/rules-temp
+#   alertmanager_url: http://alertmanager:9093
+#   ring:
+#     kvstore:
+#       store: inmemory
+#   enable_api: true
+
+# -----------------------------------------------------------------------------
+# Analytics
+# -----------------------------------------------------------------------------
+# Disable anonymous usage reporting
+analytics:
+  reporting_enabled: false

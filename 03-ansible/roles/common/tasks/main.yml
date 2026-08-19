@@ -1,0 +1,220 @@
+# =============================================================================
+# Role: common - Tasks
+# =============================================================================
+#
+# This is the main task file for the "common" role. It runs on every server
+# to establish a baseline configuration.
+#
+# Enterprise pattern: The common role is applied to all hosts before any
+# role-specific configuration. It ensures every server has:
+#   - Up-to-date packages
+#   - Correct timezone and time synchronization
+#   - Standard user accounts
+#   - Basic security settings
+#
+# Role directory structure:
+#   roles/common/
+#     tasks/main.yml       # <- You are here. Task definitions.
+#     handlers/main.yml    # Service restart/reload handlers.
+#     defaults/main.yml    # Default variable values (lowest precedence).
+#     templates/           # Jinja2 template files.
+#     files/               # Static files to copy to managed hosts.
+#     meta/main.yml        # Role metadata and dependencies.
+#
+# Idempotency: Every task uses a module that checks current state before
+# making changes. Running this role twice produces the same result as
+# running it once.
+# =============================================================================
+---
+
+# ============================================================================
+# Package Management
+# ============================================================================
+
+- name: Update package cache
+  ansible.builtin.package:
+    update_cache: true
+  # The "package" module is OS-agnostic -- it calls apt, dnf, or yum
+  # depending on the target system. Use it when the task is simple.
+  # Use apt/dnf directly when you need module-specific options.
+  changed_when: false  # Cache updates are not meaningful changes
+  tags: [packages]
+
+- name: Install common packages
+  ansible.builtin.package:
+    name: "{{ common_packages }}"
+    state: present
+  # "state: present" is idempotent -- it installs only if not already present.
+  # Avoid "state: latest" in production -- it can cause unexpected upgrades.
+  # Schedule upgrade windows separately.
+  tags: [packages]
+
+- name: Apply security patches (RedHat)
+  ansible.builtin.dnf:
+    name: "*"
+    state: latest
+    security: true  # Only apply security updates, not feature updates
+    # Enterprise pattern: In production, test security patches in staging
+    # first. Use "exclude" to hold back packages that need special handling.
+    # exclude: kernel*
+  when:
+    - ansible_os_family == 'RedHat'
+    - apply_security_patches | default(false)  # Opt-in via variable
+  tags: [packages, security-patches]
+
+# ============================================================================
+# Timezone Configuration
+# ============================================================================
+
+- name: Set timezone to {{ timezone }}
+  community.general.timezone:
+    name: "{{ timezone }}"
+  # Enterprise pattern: All servers in a fleet should use UTC. This avoids
+  # timezone-related bugs in applications and makes log correlation easier.
+  tags: [timezone]
+
+# ============================================================================
+# Time Synchronization (NTP/Chrony)
+# ============================================================================
+# Accurate time is critical for:
+#   - TLS certificate validation
+#   - Log correlation across systems
+#   - Database replication
+#   - Kerberos authentication (max 5-minute skew)
+# ============================================================================
+
+- name: Install chrony (modern NTP replacement)
+  ansible.builtin.package:
+    name: chrony
+    state: present
+  tags: [ntp]
+
+- name: Deploy chrony configuration from template
+  ansible.builtin.template:
+    src: ntp.conf.j2
+    dest: /etc/chrony.conf
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true  # Keep a backup of the previous config
+  notify: Restart chrony
+  # The "notify" keyword triggers the "Restart chrony" handler only if this
+  # task reports "changed" (i.e., the template content differs from what is
+  # currently on disk). If the config hasn't changed, chrony is not restarted.
+  tags: [ntp]
+
+- name: Enable and start chrony
+  ansible.builtin.systemd:
+    name: chronyd
+    state: started
+    enabled: true
+  tags: [ntp]
+
+# ============================================================================
+# User Management
+# ============================================================================
+# Enterprise pattern: Centralize user management. Define users in group_vars
+# and deploy them consistently across all servers. In larger organizations,
+# use LDAP/AD integration instead of local users.
+# ============================================================================
+
+- name: Create admin user groups
+  ansible.builtin.group:
+    name: "{{ item }}"
+    state: present
+  loop:
+    - wheel
+    - deploy
+  tags: [users]
+
+- name: Create admin users
+  ansible.builtin.user:
+    name: "{{ item.username }}"
+    comment: "{{ item.comment }}"
+    groups: "{{ item.groups | join(',') }}"
+    shell: "{{ item.shell }}"
+    state: "{{ item.state }}"
+    # "create_home: true" is the default. The user gets a home directory
+    # where SSH authorized_keys are stored.
+    create_home: true
+    append: true  # Add to groups without removing from existing groups
+  loop: "{{ admin_users }}"
+  loop_control:
+    label: "{{ item.username }}"  # Show only username in output (cleaner logs)
+  tags: [users]
+
+- name: Configure sudo access for wheel group
+  ansible.builtin.lineinfile:
+    path: /etc/sudoers.d/wheel
+    line: "%wheel ALL=(ALL) NOPASSWD: ALL"
+    create: true
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s  # Validate sudoers syntax before writing
+  # Enterprise pattern: Use /etc/sudoers.d/ drop-in files rather than editing
+  # /etc/sudoers directly. This is safer and easier to manage.
+  tags: [users]
+
+# ============================================================================
+# SSH Key Deployment
+# ============================================================================
+
+- name: Deploy SSH authorized keys for admin users
+  ansible.posix.authorized_key:
+    user: "{{ item.username }}"
+    state: present
+    key: "{{ lookup('file', 'files/ssh_keys/' + item.username + '.pub', errors='ignore') | default('') }}"
+    exclusive: false  # Don't remove keys not managed by Ansible
+  loop: "{{ admin_users }}"
+  loop_control:
+    label: "{{ item.username }}"
+  when:
+    - item.state == 'present'
+    - lookup('file', 'files/ssh_keys/' + item.username + '.pub', errors='ignore') | default('') | length > 0
+  tags: [users, ssh-keys]
+
+# ============================================================================
+# System Configuration
+# ============================================================================
+
+- name: Set hostname
+  ansible.builtin.hostname:
+    name: "{{ inventory_hostname }}"
+  tags: [system]
+
+- name: Configure /etc/hosts
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: "^127\\.0\\.1\\.1"
+    line: "127.0.1.1  {{ inventory_hostname }} {{ inventory_hostname_short }}"
+    state: present
+  tags: [system]
+
+- name: Set SELinux to {{ selinux_state }} (RedHat)
+  ansible.posix.selinux:
+    state: "{{ selinux_state }}"
+    policy: targeted
+  when: ansible_os_family == 'RedHat'
+  # Enterprise pattern: Never disable SELinux in production. If an application
+  # doesn't work with SELinux, fix the SELinux policy rather than disabling it.
+  tags: [system, security]
+
+# ============================================================================
+# Message of the Day
+# ============================================================================
+
+- name: Deploy MOTD banner
+  ansible.builtin.copy:
+    content: |
+      ========================================================================
+       {{ org_name }} - {{ environment | upper }}
+       Host: {{ inventory_hostname }}
+       Managed by Ansible - Do not make manual changes
+       Unauthorized access is prohibited
+      ========================================================================
+    dest: /etc/motd
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [system]

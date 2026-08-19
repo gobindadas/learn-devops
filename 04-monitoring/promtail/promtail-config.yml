@@ -1,0 +1,214 @@
+# =============================================================================
+# Promtail Configuration
+# =============================================================================
+#
+# Promtail is an agent that ships logs to Loki. Think of it as the "log
+# scraper" -- similar to how Prometheus scrapes metrics, Promtail tails log
+# files and pushes them to Loki.
+#
+# Promtail runs on every host that produces logs. It:
+#   1. Discovers log files (via static paths or service discovery)
+#   2. Tails them (reads new lines as they are written)
+#   3. Adds labels (service name, host, log level, etc.)
+#   4. Pushes labeled log entries to Loki
+#
+# Labels are critical in Loki. They determine how logs are indexed and
+# queried. Follow these guidelines:
+#   - Use few, low-cardinality labels (service, environment, host)
+#   - Do NOT use high-cardinality labels (request_id, user_id, IP address)
+#   - High cardinality = too many streams = poor Loki performance
+#
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Server Configuration
+# -----------------------------------------------------------------------------
+server:
+  # HTTP port for Promtail's API (health checks, metrics, ready endpoint)
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+# -----------------------------------------------------------------------------
+# Positions File
+# -----------------------------------------------------------------------------
+# Promtail tracks how far it has read in each log file. If Promtail restarts,
+# it resumes from where it left off instead of re-reading the entire file.
+# This file stores those positions.
+positions:
+  filename: /tmp/positions.yaml
+
+# -----------------------------------------------------------------------------
+# Loki Client Configuration
+# -----------------------------------------------------------------------------
+# Where to send logs. In Docker Compose, "loki" resolves to the Loki container.
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+    # Batch settings: Promtail batches log entries before sending to reduce
+    # HTTP overhead. These defaults work well for most cases.
+    batchwait: 1s
+    batchsize: 1048576  # 1 MB
+    # Retry on failure
+    backoff_config:
+      min_period: 500ms
+      max_period: 5m
+      max_retries: 10
+    # Add external labels to all logs from this Promtail instance.
+    # Useful for identifying which host/cluster logs came from.
+    external_labels:
+      cluster: learning-cluster
+      environment: development
+
+# -----------------------------------------------------------------------------
+# Scrape Configurations
+# -----------------------------------------------------------------------------
+# Each scrape config defines a source of log data and how to process it.
+# This is analogous to Prometheus scrape configs, but for logs.
+scrape_configs:
+
+  # ---------------------------------------------------------------------------
+  # Docker Container Logs
+  # ---------------------------------------------------------------------------
+  # In Docker environments, container logs are written to files on the host.
+  # Promtail can discover and tail these automatically using the Docker
+  # service discovery or by reading log files directly.
+  - job_name: docker
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: docker
+          # __path__ tells Promtail which files to tail.
+          # Docker stores container logs in this directory.
+          __path__: /var/log/docker/*/*.log
+
+    # -------------------------------------------------------------------------
+    # Pipeline Stages
+    # -------------------------------------------------------------------------
+    # Pipelines process log lines before sending them to Loki. You can:
+    #   - Parse structured logs (JSON, logfmt)
+    #   - Extract label values from log content
+    #   - Filter out unwanted logs
+    #   - Modify timestamps
+    #   - Add or remove labels
+    #
+    # Stages run in order. Each stage's output is the next stage's input.
+    pipeline_stages:
+      # Parse Docker JSON log format.
+      # Docker wraps log lines in JSON: {"log": "actual message\n", "stream": "stdout", "time": "..."}
+      - docker: {}
+
+  # ---------------------------------------------------------------------------
+  # System Logs (syslog, auth, kernel)
+  # ---------------------------------------------------------------------------
+  # Monitor system-level logs for security events, kernel errors, and
+  # service failures. These are critical for infrastructure monitoring.
+  - job_name: system
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: syslog
+          __path__: /var/log/syslog
+
+      - targets:
+          - localhost
+        labels:
+          job: auth
+          __path__: /var/log/auth.log
+
+    pipeline_stages:
+      # Parse syslog-formatted lines
+      - regex:
+          expression: '^(?P<timestamp>\w+\s+\d+\s+\d+:\d+:\d+)\s+(?P<hostname>\S+)\s+(?P<service>\S+?)(\[(?P<pid>\d+)\])?:\s+(?P<message>.*)$'
+      # Extract the service name as a label
+      - labels:
+          service:
+      # Use the syslog timestamp instead of Promtail's scrape time
+      - timestamp:
+          source: timestamp
+          format: "Jan  2 15:04:05"
+          location: "UTC"
+      # Store the parsed message as the log line output
+      - output:
+          source: message
+
+  # ---------------------------------------------------------------------------
+  # Application Logs (Flask App)
+  # ---------------------------------------------------------------------------
+  # Application-specific log processing. This example handles JSON-structured
+  # application logs, which is the recommended format for cloud-native apps.
+  #
+  # Why structured logging?
+  # Plain text logs require regex parsing, which is fragile. JSON logs have
+  # fields you can extract reliably. Always use structured logging in
+  # production applications.
+  - job_name: flask-app
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: flask-app
+          service: flask-app
+          __path__: /var/log/flask-app/*.log
+
+    pipeline_stages:
+      # Try to parse as JSON first (structured logging)
+      - json:
+          expressions:
+            level: level
+            message: message
+            request_id: request_id
+            method: method
+            path: path
+            status: status
+            duration: duration
+
+      # Set log level as a label. This is low-cardinality (debug, info,
+      # warn, error, critical) so it is safe as a label.
+      - labels:
+          level:
+
+      # Drop debug logs in production to reduce storage costs.
+      # Uncomment to enable:
+      # - match:
+      #     selector: '{level="debug"}'
+      #     action: drop
+
+      # Extract the HTTP method as a label for filtering
+      - labels:
+          method:
+
+      # Use the log's own timestamp if present
+      - timestamp:
+          source: timestamp
+          format: "2006-01-02T15:04:05.000Z"
+          fallback_formats:
+            - "2006-01-02 15:04:05"
+          location: "UTC"
+
+      # Set the output to the parsed message field
+      - output:
+          source: message
+
+  # ---------------------------------------------------------------------------
+  # Journal (systemd) Logs
+  # ---------------------------------------------------------------------------
+  # On systems using systemd, logs go to the journal. Promtail can read
+  # journal entries directly. This captures logs from all systemd services.
+  #
+  # Uncomment if running on a systemd-based host:
+  #
+  # - job_name: journal
+  #   journal:
+  #     # Read from the host journal (mount /var/log/journal into the container)
+  #     path: /var/log/journal
+  #     max_age: 12h
+  #     labels:
+  #       job: systemd-journal
+  #   relabel_configs:
+  #     # Map the systemd unit name to a "unit" label
+  #     - source_labels: ["__journal__systemd_unit"]
+  #       target_label: "unit"
+  #     # Map the hostname
+  #     - source_labels: ["__journal__hostname"]
+  #       target_label: "hostname"

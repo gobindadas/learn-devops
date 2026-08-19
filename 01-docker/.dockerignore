@@ -1,0 +1,62 @@
+# ==========================================================================
+# .dockerignore
+# ==========================================================================
+# This file controls which files are sent to the Docker daemon as part of
+# the build context.  Excluding unnecessary files:
+#   1. Speeds up builds  (less data to transfer)
+#   2. Prevents secrets from leaking into images  (.env, credentials)
+#   3. Avoids cache-busting  (changing .git does not invalidate layers)
+# ==========================================================================
+
+# --- Version control ------------------------------------------------------
+.git
+.gitignore
+
+# --- Docker files (no need to copy Dockerfiles into the image) ------------
+Dockerfile*
+docker-compose*.yml
+.dockerignore
+
+# --- Environment and secrets ----------------------------------------------
+.env
+.env.*
+*.pem
+*.key
+
+# --- Python artifacts -----------------------------------------------------
+__pycache__
+*.pyc
+*.pyo
+*.egg-info
+dist/
+build/
+.eggs/
+venv/
+.venv/
+
+# --- IDE / editor configs -------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# --- OS files -------------------------------------------------------------
+.DS_Store
+Thumbs.db
+
+# --- Documentation and CI (not needed at runtime) -------------------------
+README.md
+LICENSE
+docs/
+.github/
+
+# --- Testing (keep tests out of production images) ------------------------
+tests/
+pytest.ini
+.pytest_cache/
+.coverage
+htmlcov/
+
+# --- Scanning scripts (not needed inside the image) -----------------------
+docker-security-scan.sh

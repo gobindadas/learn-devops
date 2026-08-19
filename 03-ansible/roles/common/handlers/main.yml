@@ -1,0 +1,59 @@
+# =============================================================================
+# Role: common - Handlers
+# =============================================================================
+#
+# Handlers are special tasks that run only when notified by another task.
+# They are triggered at the end of each play (not immediately when notified),
+# and each handler runs at most once per play, even if notified multiple times.
+#
+# Enterprise patterns:
+#   - Use handlers for service restarts to avoid unnecessary restart cycles
+#   - Name handlers clearly so it is obvious what they do
+#   - Keep handlers idempotent (restarting an already-running service is fine)
+#
+# How it works:
+#   1. A task includes "notify: Restart chrony"
+#   2. If that task reports "changed", the handler is queued
+#   3. At the end of the play, all queued handlers run in the order defined here
+#   4. If the task reports "ok" (no change), the handler is NOT queued
+#
+# This prevents thrashing: if three tasks all notify "Restart chrony", the
+# service restarts only once, at the end, with all changes applied.
+# =============================================================================
+---
+
+- name: Restart chrony
+  ansible.builtin.systemd:
+    name: chronyd
+    state: restarted
+    daemon_reload: true
+
+- name: Restart sshd
+  ansible.builtin.systemd:
+    name: sshd
+    state: restarted
+  # Enterprise pattern: Be careful with SSH restarts. Test SSH config
+  # changes in a non-production environment first. A bad sshd_config
+  # can lock you out of the server.
+
+- name: Restart rsyslog
+  ansible.builtin.systemd:
+    name: rsyslog
+    state: restarted
+
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+  # systemd needs a daemon-reload after unit file changes. This handler
+  # is separate so other handlers can depend on it running first.
+
+- name: Restart firewalld
+  ansible.builtin.systemd:
+    name: firewalld
+    state: restarted
+
+- name: Update grub
+  ansible.builtin.command:
+    cmd: grub2-mkconfig -o /boot/grub2/grub.cfg
+  when: ansible_os_family == 'RedHat'
+  changed_when: true

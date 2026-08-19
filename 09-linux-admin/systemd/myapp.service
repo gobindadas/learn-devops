@@ -1,0 +1,129 @@
+# =============================================================================
+# systemd Service Unit File: myapp.service
+# =============================================================================
+# Install location: /etc/systemd/system/myapp.service
+#
+# After installing or modifying this file, run:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now myapp.service
+#
+# To view logs:
+#   journalctl -u myapp.service -f
+# =============================================================================
+
+[Unit]
+# Human-readable description shown in systemctl status output.
+Description=MyApp Web Application
+
+# Documentation links (shown in systemctl status).
+Documentation=https://github.com/yourorg/myapp
+
+# Start this service only after the network is fully configured
+# and PostgreSQL is available.
+After=network.target postgresql.service
+
+# Wants= is a soft dependency: if postgresql is available, start it first,
+# but do not fail if it is missing.
+Wants=postgresql.service
+
+# Requires= is a hard dependency: if this unit fails, myapp also fails.
+# Use sparingly -- Wants is usually the better choice.
+# Requires=postgresql.service
+
+# Condition checks -- the service will not start if these fail.
+# ConditionPathExists=/opt/myapp/config.yaml
+
+
+[Service]
+# Type determines how systemd tracks the service lifecycle.
+#   simple  -- (default) ExecStart is the main process
+#   forking -- the process forks and the parent exits (traditional daemons)
+#   notify  -- the process sends sd_notify() when ready
+#   oneshot -- runs once and exits (for setup tasks)
+#   exec    -- like simple, but systemctl start waits until exec() succeeds
+Type=exec
+
+# Run the service as a non-root user and group.
+User=myapp
+Group=myapp
+
+# Working directory for the process.
+WorkingDirectory=/opt/myapp
+
+# Commands to run before the main process starts.
+# Useful for health checks, migrations, or cache warmup.
+ExecStartPre=/usr/bin/test -f /opt/myapp/config.yaml
+
+# The main process. Must be an absolute path.
+ExecStart=/usr/bin/node /opt/myapp/server.js
+
+# Commands to run after the main process has started.
+# ExecStartPost=/usr/local/bin/notify-started.sh
+
+# Custom stop command (optional -- systemd sends SIGTERM by default).
+# ExecStop=/opt/myapp/graceful-shutdown.sh
+
+# Reload command (triggered by systemctl reload myapp).
+ExecReload=/bin/kill -HUP $MAINPID
+
+# Restart policy: always, on-failure, on-abnormal, on-abort, no.
+# on-failure: restart only on non-zero exit, signal, or timeout.
+Restart=on-failure
+
+# Wait this many seconds between restart attempts.
+RestartSec=5
+
+# Give up restarting after this many attempts within a window.
+# StartLimitBurst + StartLimitIntervalSec are set in [Unit] on older systemd.
+StartLimitBurst=5
+StartLimitIntervalSec=60
+
+# Environment variables (inline).
+Environment=NODE_ENV=production
+Environment=PORT=3000
+
+# Environment variables from file (one VAR=value per line).
+# Keeps secrets out of the unit file.
+EnvironmentFile=-/opt/myapp/.env
+# The leading '-' means "do not fail if the file is missing."
+
+# File descriptor limits (useful for high-concurrency servers).
+LimitNOFILE=65535
+
+# How long to wait for the process to start before declaring failure.
+TimeoutStartSec=30
+
+# How long to wait for graceful shutdown before sending SIGKILL.
+TimeoutStopSec=30
+
+# Watchdog: if the process does not call sd_notify(WATCHDOG=1) within
+# this interval, systemd considers it hung and restarts it.
+# Only useful with Type=notify and sd_watchdog_enabled() in the app.
+# WatchdogSec=30
+
+# Where to send stdout and stderr.
+# journal: systemd journal (default, recommended)
+# syslog:  forward to syslog
+# file:/path: write to a file
+# append:/path: append to a file
+StandardOutput=journal
+StandardError=journal
+
+# Syslog identifier (used in journalctl -t myapp).
+SyslogIdentifier=myapp
+
+# Security hardening (defense in depth).
+# Restrict system calls and capabilities.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/myapp/data /var/log/myapp
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+
+
+[Install]
+# WantedBy determines which target enables this service.
+# multi-user.target is the standard for server services (equivalent to runlevel 3).
+WantedBy=multi-user.target

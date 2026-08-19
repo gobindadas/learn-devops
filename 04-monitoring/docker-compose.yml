@@ -1,0 +1,306 @@
+# =============================================================================
+# Docker Compose -- Full Monitoring Stack
+# =============================================================================
+#
+# This file runs the complete observability stack locally:
+#
+#   Metrics Pipeline:
+#     node-exporter --> Prometheus --> Grafana
+#                                      |
+#     flask-app ------> Prometheus --> Grafana
+#                           |
+#                      Alertmanager --> Slack / Email / PagerDuty
+#
+#   Logs Pipeline:
+#     containers --> Promtail --> Loki --> Grafana
+#
+# Usage:
+#   docker-compose up -d          # Start all services
+#   docker-compose ps             # Check service status
+#   docker-compose logs -f loki   # Follow logs for a specific service
+#   docker-compose down           # Stop and remove containers
+#   docker-compose down -v        # Stop and remove containers AND volumes
+#
+# Access Points:
+#   Grafana:       http://localhost:3000  (admin / admin)
+#   Prometheus:    http://localhost:9090
+#   Alertmanager:  http://localhost:9093
+#   Loki:          http://localhost:3100  (API only, use Grafana to query)
+#
+# =============================================================================
+
+# Using version 3.8 for compatibility with most Docker Compose installations.
+# If you use Docker Compose v2 (the `docker compose` plugin), the version
+# field is optional.
+version: "3.8"
+
+# -----------------------------------------------------------------------------
+# Named Networks
+# -----------------------------------------------------------------------------
+# All monitoring services share a network so they can resolve each other
+# by service name (e.g., "prometheus" resolves to the Prometheus container).
+#
+# In production, you would separate monitoring traffic from application
+# traffic using multiple networks.
+networks:
+  monitoring:
+    driver: bridge
+    name: monitoring
+
+# -----------------------------------------------------------------------------
+# Named Volumes
+# -----------------------------------------------------------------------------
+# Volumes persist data across container restarts. Without volumes, restarting
+# a container loses all its data (metrics history, dashboards, logs).
+volumes:
+  prometheus_data:
+    name: prometheus_data
+  grafana_data:
+    name: grafana_data
+  loki_data:
+    name: loki_data
+  alertmanager_data:
+    name: alertmanager_data
+
+# -----------------------------------------------------------------------------
+# Services
+# -----------------------------------------------------------------------------
+services:
+
+  # ---------------------------------------------------------------------------
+  # Prometheus -- Metrics Collection and Storage
+  # ---------------------------------------------------------------------------
+  # Prometheus scrapes /metrics endpoints from all configured targets,
+  # stores the data as time series, and evaluates alerting rules.
+  #
+  # Key design decisions:
+  #   - Runs as non-root user (65534 = "nobody") for security
+  #   - Data is persisted to a named volume
+  #   - Retention is set to 15 days (adjust based on disk space)
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: prometheus
+    restart: unless-stopped
+    # Run as the "nobody" user for security. Many container images default
+    # to root, which is a security risk. In production, always run as
+    # non-root when possible.
+    user: "65534:65534"
+    ports:
+      - "9090:9090"
+    volumes:
+      # Mount the Prometheus config file
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # Mount alert rules
+      - ./prometheus/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
+      # Persist metrics data across restarts
+      - prometheus_data:/prometheus
+    # Command-line flags configure Prometheus runtime behavior.
+    # These are set here rather than in prometheus.yml because they affect
+    # the binary itself, not the scrape configuration.
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      # Where to store time-series data on disk
+      - "--storage.tsdb.path=/prometheus"
+      # How long to keep data. 15 days is reasonable for development.
+      # Production systems may use 30-90 days or federate to long-term storage.
+      - "--storage.tsdb.retention.time=15d"
+      # Enable the admin API for snapshots and data deletion (careful in prod)
+      - "--web.enable-admin-api"
+      # Enable lifecycle API to reload config without restart:
+      #   curl -X POST http://localhost:9090/-/reload
+      - "--web.enable-lifecycle"
+      # Set the external URL so Prometheus generates correct links in alerts
+      - "--web.external-url=http://localhost:9090"
+    networks:
+      - monitoring
+    # Health check ensures Docker reports the container as healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Alertmanager -- Alert Routing and Notification
+  # ---------------------------------------------------------------------------
+  # Receives alerts from Prometheus and routes them to the appropriate
+  # notification channel (Slack, PagerDuty, email).
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: alertmanager
+    restart: unless-stopped
+    ports:
+      - "9093:9093"
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+      # Cluster settings for HA. Even with a single instance, these are
+      # good practice so adding a second instance later is seamless.
+      - "--cluster.advertise-address=0.0.0.0:9094"
+    networks:
+      - monitoring
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9093/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ---------------------------------------------------------------------------
+  # Grafana -- Dashboards and Visualization
+  # ---------------------------------------------------------------------------
+  # Grafana provides the UI for exploring metrics (Prometheus) and logs (Loki).
+  # Datasources and dashboards are provisioned automatically from files.
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: grafana
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      # Provisioning: auto-configure datasources and dashboards on startup
+      - ./grafana/provisioning/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+      - ./grafana/provisioning/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      # Dashboard JSON files
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      # Persist Grafana database (users, orgs, saved dashboards)
+      - grafana_data:/var/lib/grafana
+    environment:
+      # Default admin credentials. Change these in production.
+      # In production, use GF_SECURITY_ADMIN_PASSWORD__FILE to read from
+      # a Docker secret instead of an environment variable.
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      # Disable the "change password" prompt on first login (dev only)
+      - GF_USERS_ALLOW_SIGN_UP=false
+      # Install useful plugins
+      - GF_INSTALL_PLUGINS=grafana-clock-panel,grafana-piechart-panel
+      # Server settings
+      - GF_SERVER_ROOT_URL=http://localhost:3000
+      # Logging
+      - GF_LOG_MODE=console
+      - GF_LOG_LEVEL=info
+    networks:
+      - monitoring
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # Loki -- Log Aggregation
+  # ---------------------------------------------------------------------------
+  # Loki receives, stores, and queries log data. It is designed to be
+  # cost-effective by indexing only labels, not full log text.
+  loki:
+    image: grafana/loki:3.1.0
+    container_name: loki
+    restart: unless-stopped
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./loki/loki-config.yml:/etc/loki/local-config.yaml:ro
+      - loki_data:/loki
+    command: -config.file=/etc/loki/local-config.yaml
+    networks:
+      - monitoring
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3100/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # Promtail -- Log Shipping Agent
+  # ---------------------------------------------------------------------------
+  # Promtail tails log files and pushes them to Loki. It runs on every host
+  # that produces logs.
+  #
+  # Volume mounts give Promtail access to log files on the host:
+  #   - /var/log: system logs
+  #   - /var/lib/docker/containers: Docker container logs
+  #   - /var/run/docker.sock: Docker API for container discovery
+  promtail:
+    image: grafana/promtail:3.1.0
+    container_name: promtail
+    restart: unless-stopped
+    volumes:
+      - ./promtail/promtail-config.yml:/etc/promtail/config.yml:ro
+      # Mount host log directories so Promtail can read them.
+      # These are read-only mounts -- Promtail only reads, never writes.
+      - /var/log:/var/log:ro
+      # Docker container logs (Linux default path)
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      # Docker socket for container discovery (optional but recommended)
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: -config.file=/etc/promtail/config.yml
+    networks:
+      - monitoring
+    depends_on:
+      loki:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # Node Exporter -- Host Metrics
+  # ---------------------------------------------------------------------------
+  # Exports hardware and OS metrics (CPU, memory, disk, network) from the
+  # host. Prometheus scrapes these to monitor infrastructure health.
+  #
+  # The "Saturation" golden signal comes from node-exporter metrics.
+  #
+  # Special settings:
+  #   - pid: host       -> Access host PID namespace for process metrics
+  #   - network_mode    -> Not used here to keep networking simple
+  #   - /proc, /sys     -> Mounted read-only for host metric access
+  node-exporter:
+    image: prom/node-exporter:v1.8.1
+    container_name: node-exporter
+    restart: unless-stopped
+    ports:
+      - "9100:9100"
+    # pid: host gives node-exporter access to the host's process list.
+    # Without this, it only sees processes inside the container.
+    pid: host
+    volumes:
+      # Mount host filesystem paths so node-exporter can read host metrics.
+      # These are read-only -- node-exporter never modifies the host.
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - "--path.procfs=/host/proc"
+      - "--path.sysfs=/host/sys"
+      - "--path.rootfs=/rootfs"
+      # Do not report metrics about the container's own filesystem mounts.
+      # These are noise when you care about the host filesystem.
+      - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)"
+    networks:
+      - monitoring
+
+  # ---------------------------------------------------------------------------
+  # Blackbox Exporter -- Endpoint Probing (Optional)
+  # ---------------------------------------------------------------------------
+  # Probes endpoints from the outside to check availability. Useful for
+  # monitoring external services, SSL certificates, and DNS resolution.
+  #
+  # Uncomment to enable:
+  #
+  # blackbox-exporter:
+  #   image: prom/blackbox-exporter:v0.25.0
+  #   container_name: blackbox-exporter
+  #   restart: unless-stopped
+  #   ports:
+  #     - "9115:9115"
+  #   volumes:
+  #     - ./blackbox/blackbox.yml:/etc/blackbox_exporter/config.yml:ro
+  #   networks:
+  #     - monitoring

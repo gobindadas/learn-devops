@@ -1,0 +1,176 @@
+# =============================================================================
+# Pre-Commit Hooks Configuration
+# =============================================================================
+#
+# Pre-commit is a framework for managing git pre-commit hooks. It runs checks
+# automatically before each commit, catching issues at the earliest possible
+# point -- before code enters version control.
+#
+# INSTALLATION:
+#   # Install pre-commit (choose one method):
+#   pip install pre-commit          # Python pip
+#   brew install pre-commit         # macOS Homebrew
+#   dnf install pre-commit          # Fedora/RHEL
+#
+#   # Install the hooks into your repository:
+#   cd your-repo/
+#   cp pre-commit-config.yaml .pre-commit-config.yaml
+#   pre-commit install              # Sets up the git hook
+#
+#   # Now hooks run automatically on every "git commit"
+#
+# MANUAL USAGE:
+#   pre-commit run --all-files      # Run all hooks on every file
+#   pre-commit run gitleaks         # Run a specific hook
+#   pre-commit autoupdate           # Update hook versions to latest
+#
+# BYPASSING (use sparingly, only when you understand the risk):
+#   git commit --no-verify -m "message"
+#
+# CI INTEGRATION:
+#   Add this to your CI pipeline to enforce hooks even if developers skip them:
+#     pre-commit run --all-files --show-diff-on-failure
+#
+# =============================================================================
+
+repos:
+  # ---------------------------------------------------------------------------
+  # Gitleaks -- Secret Detection
+  # ---------------------------------------------------------------------------
+  # Scans staged changes for hardcoded secrets such as API keys, passwords,
+  # tokens, and private keys. This is the single most important pre-commit hook
+  # because leaked secrets can lead to immediate compromise.
+  #
+  # What it catches:
+  #   - AWS access keys and secret keys
+  #   - GCP service account keys
+  #   - GitHub/GitLab personal access tokens
+  #   - Database connection strings with embedded passwords
+  #   - Private keys (RSA, EC, PGP)
+  #   - Generic high-entropy strings that look like secrets
+  #
+  # If gitleaks flags a false positive, add an allowlist entry in gitleaks.toml
+  # rather than disabling the hook.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.18.4
+    hooks:
+      - id: gitleaks
+
+  # ---------------------------------------------------------------------------
+  # Hadolint -- Dockerfile Linting
+  # ---------------------------------------------------------------------------
+  # Validates Dockerfiles against best practices. Uses ShellCheck under the hood
+  # for RUN instructions, so it catches both Dockerfile-specific and shell issues.
+  #
+  # What it catches:
+  #   - Using "latest" tag for base images (pin versions for reproducibility)
+  #   - Running as root when unnecessary
+  #   - Missing HEALTHCHECK instructions
+  #   - Inefficient layer ordering (COPY before RUN for cache optimization)
+  #   - Insecure practices like curl-piping to shell
+  #
+  # Configuration: create a .hadolint.yaml in your repo root to customize rules.
+  # Example .hadolint.yaml:
+  #   ignored:
+  #     - DL3008    # Allow unpinned apt packages (if you accept the risk)
+  #   trustedRegistries:
+  #     - docker.io
+  #     - registry.access.redhat.com
+  - repo: https://github.com/hadolint/hadolint
+    rev: v2.12.0
+    hooks:
+      - id: hadolint-docker
+        # Use the Docker-based runner so you do not need hadolint installed locally.
+        # Replace with "hadolint" if you have the binary installed.
+
+  # ---------------------------------------------------------------------------
+  # ShellCheck -- Shell Script Linting
+  # ---------------------------------------------------------------------------
+  # Finds bugs, style issues, and potential security problems in shell scripts.
+  # Supports bash, sh, dash, and ksh.
+  #
+  # What it catches:
+  #   - Unquoted variables that break on spaces (a leading cause of shell bugs)
+  #   - Command injection via unvalidated input
+  #   - Deprecated or non-portable syntax
+  #   - Unreachable code and unused variables
+  #   - Incorrect use of test/[ vs [[ in bash
+  #
+  # Severity levels: error, warning, info, style
+  # Suppress a specific finding with: # shellcheck disable=SC2086
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.10.0.1
+    hooks:
+      - id: shellcheck
+        args:
+          - --severity=warning      # Report warnings and above (skip style/info)
+          - --shell=bash            # Default shell dialect
+          - --external-sources      # Allow following sourced files
+
+  # ---------------------------------------------------------------------------
+  # TFLint -- Terraform Linting
+  # ---------------------------------------------------------------------------
+  # Catches Terraform misconfigurations that "terraform validate" misses.
+  # Validates against cloud provider best practices using plugins.
+  #
+  # What it catches:
+  #   - Invalid instance types (e.g., a typo in an EC2 instance type)
+  #   - Deprecated resource attributes
+  #   - Naming convention violations
+  #   - Missing required tags
+  #   - Provider-specific best practice violations
+  #
+  # Requires a .tflint.hcl config file in your Terraform project root.
+  # Example .tflint.hcl:
+  #   plugin "aws" {
+  #     enabled = true
+  #     version = "0.31.0"
+  #     source  = "github.com/terraform-linters/tflint-ruleset-aws"
+  #   }
+  - repo: https://github.com/terraform-linters/tflint
+    rev: v0.51.1
+    hooks:
+      - id: tflint
+        args:
+          - --recursive             # Scan all subdirectories
+
+  # ---------------------------------------------------------------------------
+  # General file hygiene hooks
+  # ---------------------------------------------------------------------------
+  # These are lightweight checks that catch common mistakes.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      # Prevent large files from being committed (default 500KB).
+      # Large binaries should go into Git LFS or artifact storage.
+      - id: check-added-large-files
+        args: ['--maxkb=500']
+
+      # Detect files that would conflict on case-insensitive filesystems
+      # (common when Linux developers collaborate with macOS/Windows users).
+      - id: check-case-conflict
+
+      # Detect files with a UTF-8 byte-order mark, which causes issues
+      # in many tools and is almost never intentional.
+      - id: check-byte-order-marker
+
+      # Ensure all files end with a newline (POSIX standard).
+      - id: end-of-file-fixer
+
+      # Remove trailing whitespace, which clutters diffs.
+      - id: trailing-whitespace
+
+      # Validate YAML syntax. Catches indentation errors before deployment.
+      - id: check-yaml
+        args: ['--allow-multiple-documents']
+
+      # Validate JSON syntax.
+      - id: check-json
+
+      # Prevent committing directly to main/master. Forces use of branches
+      # and pull requests, which enables code review.
+      - id: no-commit-to-branch
+        args: ['--branch', 'main', '--branch', 'master']
+
+      # Detect private keys (RSA, DSA, EC, PGP) in the repository.
+      - id: detect-private-key

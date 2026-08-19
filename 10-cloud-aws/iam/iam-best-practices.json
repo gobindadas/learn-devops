@@ -1,0 +1,275 @@
+{
+  "_description": "AWS IAM Policy Examples — Enterprise Best Practices. Each policy demonstrates a specific IAM pattern with least-privilege principles. Replace placeholder values (ACCOUNT_ID, BUCKET_NAME, etc.) before use.",
+
+  "policies": {
+
+    "s3_least_privilege_read_write": {
+      "description": "Grants read/write access to a single S3 bucket and its objects. Separates bucket-level operations (ListBucket) from object-level operations (GetObject, PutObject). This is the correct way to grant S3 access — never use s3:* or Resource '*' in production.",
+      "use_case": "Application service account that reads configuration and writes processed output to a specific bucket.",
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "AllowListBucket",
+          "Effect": "Allow",
+          "Action": [
+            "s3:ListBucket",
+            "s3:GetBucketLocation"
+          ],
+          "Resource": "arn:aws:s3:::BUCKET_NAME"
+        },
+        {
+          "Sid": "AllowObjectReadWrite",
+          "Effect": "Allow",
+          "Action": [
+            "s3:GetObject",
+            "s3:PutObject",
+            "s3:DeleteObject"
+          ],
+          "Resource": "arn:aws:s3:::BUCKET_NAME/*"
+        },
+        {
+          "Sid": "DenyUnencryptedUploads",
+          "Effect": "Deny",
+          "Action": "s3:PutObject",
+          "Resource": "arn:aws:s3:::BUCKET_NAME/*",
+          "Condition": {
+            "StringNotEquals": {
+              "s3:x-amz-server-side-encryption": "aws:kms"
+            }
+          }
+        }
+      ]
+    },
+
+    "ec2_admin_ip_restricted": {
+      "description": "Grants full EC2 administration but restricts API calls to a specific CIDR range. Use this for operator roles that manage instances from a known corporate network or VPN. The IP condition applies to AWS API calls, not SSH/RDP access to instances — use security groups for that.",
+      "use_case": "Platform engineering team managing EC2 fleet from corporate VPN (e.g., 10.0.0.0/8 or a public NAT gateway IP).",
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "AllowEC2AdminFromCorporateNetwork",
+          "Effect": "Allow",
+          "Action": [
+            "ec2:*"
+          ],
+          "Resource": "*",
+          "Condition": {
+            "IpAddress": {
+              "aws:SourceIp": "203.0.113.0/24"
+            }
+          }
+        },
+        {
+          "Sid": "AllowDescribeAlways",
+          "Effect": "Allow",
+          "Action": [
+            "ec2:Describe*",
+            "ec2:GetConsoleOutput",
+            "ec2:GetConsoleScreenshot"
+          ],
+          "Resource": "*"
+        },
+        {
+          "Sid": "DenyEC2OutsideCorporateNetwork",
+          "Effect": "Deny",
+          "Action": [
+            "ec2:RunInstances",
+            "ec2:TerminateInstances",
+            "ec2:StopInstances",
+            "ec2:StartInstances",
+            "ec2:ModifyInstanceAttribute"
+          ],
+          "Resource": "*",
+          "Condition": {
+            "NotIpAddress": {
+              "aws:SourceIp": "203.0.113.0/24"
+            }
+          }
+        }
+      ]
+    },
+
+    "cross_account_assume_role": {
+      "description": "Two-part cross-account access pattern. The trust policy (attached to the role in Account B) allows Account A to assume it. The permission policy (attached to users/roles in Account A) allows them to call sts:AssumeRole. Both sides must be configured — AWS evaluates both the trust policy in the target account and the identity policy in the source account.",
+      "use_case": "Central DevOps account (Account A: 111111111111) needs to deploy infrastructure in workload accounts (Account B: 222222222222). Common in AWS Organizations multi-account setups.",
+
+      "trust_policy_on_target_role": {
+        "description": "Attach this as the trust policy (AssumeRolePolicyDocument) on the role in Account B (222222222222). The Condition block requires an external ID to prevent the confused deputy problem — always use external IDs for cross-account roles.",
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "AllowCrossAccountAssume",
+            "Effect": "Allow",
+            "Principal": {
+              "AWS": "arn:aws:iam::111111111111:root"
+            },
+            "Action": "sts:AssumeRole",
+            "Condition": {
+              "StringEquals": {
+                "sts:ExternalId": "UNIQUE_EXTERNAL_ID_HERE"
+              }
+            }
+          }
+        ]
+      },
+
+      "permission_policy_on_source_account": {
+        "description": "Attach this to IAM users or roles in Account A (111111111111) that need to assume the role in Account B. Scope the Resource to the specific role ARN — never use '*' for sts:AssumeRole.",
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "AllowAssumeRoleInTargetAccount",
+            "Effect": "Allow",
+            "Action": "sts:AssumeRole",
+            "Resource": "arn:aws:iam::222222222222:role/CrossAccountDeployRole"
+          }
+        ]
+      }
+    },
+
+    "deny_all_without_mfa": {
+      "description": "Denies all AWS actions unless the user has authenticated with multi-factor authentication (MFA) in the current session. The only exceptions are the actions required for the user to self-manage their own MFA device. Attach this as a customer-managed policy to all IAM users or to an IAM group that all users belong to. This enforces MFA without requiring an administrator to configure each user's device — users enroll themselves, then gain full access.",
+      "use_case": "Organization-wide MFA enforcement. Attach to a mandatory IAM group (e.g., 'AllUsers'). Users can log in, set up MFA, then sign in again with MFA to access their actual permissions.",
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "AllowSelfManagedMFA",
+          "Effect": "Allow",
+          "Action": [
+            "iam:CreateVirtualMFADevice",
+            "iam:EnableMFADevice",
+            "iam:ResyncMFADevice",
+            "iam:ListMFADevices",
+            "iam:ListVirtualMFADevices",
+            "iam:DeactivateMFADevice",
+            "iam:DeleteVirtualMFADevice"
+          ],
+          "Resource": [
+            "arn:aws:iam::ACCOUNT_ID:mfa/${aws:username}",
+            "arn:aws:iam::ACCOUNT_ID:user/${aws:username}"
+          ]
+        },
+        {
+          "Sid": "AllowListUsersForMFASetup",
+          "Effect": "Allow",
+          "Action": [
+            "iam:ListUsers",
+            "iam:GetAccountPasswordPolicy"
+          ],
+          "Resource": "*"
+        },
+        {
+          "Sid": "DenyAllExceptMFAWithoutMFA",
+          "Effect": "Deny",
+          "Action": "*",
+          "Resource": "*",
+          "Condition": {
+            "BoolIfExists": {
+              "aws:MultiFactorAuthPresent": "false"
+            },
+            "StringNotLike": {
+              "aws:PrincipalArn": [
+                "arn:aws:iam::ACCOUNT_ID:user/${aws:username}"
+              ]
+            }
+          }
+        },
+        {
+          "Sid": "DenyActionsWithoutMFA",
+          "Effect": "Deny",
+          "NotAction": [
+            "iam:CreateVirtualMFADevice",
+            "iam:EnableMFADevice",
+            "iam:ResyncMFADevice",
+            "iam:ListMFADevices",
+            "iam:ListVirtualMFADevices",
+            "iam:GetUser",
+            "iam:ListUsers",
+            "iam:GetAccountPasswordPolicy",
+            "sts:GetSessionToken"
+          ],
+          "Resource": "*",
+          "Condition": {
+            "BoolIfExists": {
+              "aws:MultiFactorAuthPresent": "false"
+            }
+          }
+        }
+      ]
+    },
+
+    "service_linked_role_for_ecs": {
+      "description": "Service-linked roles are pre-defined IAM roles that AWS services create and manage on your behalf. You cannot modify their permissions, but you can control who is allowed to create them via IAM policies. This policy allows the creation of the ECS service-linked role, which ECS needs to manage ENIs, load balancer target groups, and CloudWatch metrics. The PassRole statement allows passing the ECS task execution role to ECS tasks — required for Fargate and tasks that pull from ECR or read Secrets Manager.",
+      "use_case": "Platform team bootstrapping ECS clusters. Grant this to the automation role or CI/CD pipeline that provisions ECS infrastructure.",
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "AllowCreateECSServiceLinkedRole",
+          "Effect": "Allow",
+          "Action": "iam:CreateServiceLinkedRole",
+          "Resource": "arn:aws:iam::ACCOUNT_ID:role/aws-service-role/ecs.amazonaws.com/AWSServiceRoleForECS",
+          "Condition": {
+            "StringEquals": {
+              "iam:AWSServiceName": "ecs.amazonaws.com"
+            }
+          }
+        },
+        {
+          "Sid": "AllowPassRoleToECS",
+          "Effect": "Allow",
+          "Action": "iam:PassRole",
+          "Resource": "arn:aws:iam::ACCOUNT_ID:role/ecsTaskExecutionRole",
+          "Condition": {
+            "StringEquals": {
+              "iam:PassedToService": "ecs-tasks.amazonaws.com"
+            }
+          }
+        },
+        {
+          "Sid": "AllowECSOperations",
+          "Effect": "Allow",
+          "Action": [
+            "ecs:CreateCluster",
+            "ecs:DeleteCluster",
+            "ecs:DescribeClusters",
+            "ecs:RegisterTaskDefinition",
+            "ecs:DeregisterTaskDefinition",
+            "ecs:CreateService",
+            "ecs:UpdateService",
+            "ecs:DeleteService",
+            "ecs:DescribeServices",
+            "ecs:ListTasks",
+            "ecs:DescribeTasks",
+            "ecs:RunTask",
+            "ecs:StopTask"
+          ],
+          "Resource": "*",
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestedRegion": [
+                "us-east-1",
+                "us-west-2"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+
+  "best_practices_summary": {
+    "description": "Key IAM principles to follow in every AWS environment.",
+    "principles": [
+      "Never use the root account for daily operations — create individual IAM users or use AWS SSO/Identity Center",
+      "Enable MFA on all human user accounts, especially the root account",
+      "Use IAM roles (not long-lived access keys) for applications and services",
+      "Apply least privilege — start with zero permissions and grant only what is needed",
+      "Use policy conditions (IP, MFA, time, tags) to add context-based restrictions",
+      "Rotate access keys every 90 days maximum — prefer temporary credentials via STS",
+      "Use AWS Organizations SCPs to set permission guardrails across accounts",
+      "Audit with IAM Access Analyzer to find resources shared outside your account",
+      "Tag all IAM roles with purpose, owner, and environment for auditability",
+      "Use separate AWS accounts per environment (dev, staging, prod) — not just IAM boundaries"
+    ]
+  }
+}

@@ -1,0 +1,364 @@
+# =============================================================================
+# Prometheus Alerting Rules
+# =============================================================================
+#
+# These rules define conditions that fire alerts. When an alert fires,
+# Prometheus sends it to Alertmanager, which handles routing and notification.
+#
+# Alert Design Principles (Avoiding Alert Fatigue):
+# -------------------------------------------------
+# 1. Every alert should be ACTIONABLE. If nobody needs to do anything, it
+#    should not be an alert -- make it a dashboard panel instead.
+#
+# 2. Use severity levels consistently:
+#    - critical: Someone must act NOW (page on-call)
+#    - warning:  Someone should look at this soon (Slack notification)
+#    - info:     Worth knowing but not urgent (email digest)
+#
+# 3. Set appropriate "for" durations. Brief spikes should not page anyone.
+#    A 1-minute CPU spike is normal; 15 minutes of high CPU is a problem.
+#
+# 4. Include runbook_url in annotations so the on-call engineer knows
+#    exactly what to do when paged at 3 AM.
+#
+# 5. Alert on SLO burn rate, not raw thresholds, when possible.
+#    "Error rate is burning through our monthly budget 10x too fast" is
+#    more meaningful than "error rate is above 1%."
+#
+# =============================================================================
+
+groups:
+  # ---------------------------------------------------------------------------
+  # Infrastructure Alerts (Node Exporter Metrics)
+  # ---------------------------------------------------------------------------
+  # These monitor the host OS -- CPU, memory, disk, network.
+  # They cover the "Saturation" golden signal.
+  - name: infrastructure_alerts
+    # How often to evaluate this group. Defaults to global evaluation_interval.
+    interval: 15s
+    rules:
+
+      # -----------------------------------------------------------------------
+      # High CPU Usage
+      # -----------------------------------------------------------------------
+      # Uses node_cpu_seconds_total from node-exporter.
+      # mode="idle" is the time spent doing nothing. We subtract from 1 to get
+      # the fraction of time the CPU is busy.
+      #
+      # irate() gives instantaneous rate (last two samples).
+      # avg without (cpu) averages across all CPU cores.
+      - alert: HighCpuUsage
+        expr: >
+          (
+            1 - avg without (cpu) (
+              irate(node_cpu_seconds_total{mode="idle"}[5m])
+            )
+          ) * 100 > 85
+        for: 15m
+        labels:
+          severity: warning
+          team: infrastructure
+          # Labels are used by Alertmanager for routing decisions
+        annotations:
+          summary: "High CPU usage on {{ $labels.instance }}"
+          description: >
+            CPU usage on {{ $labels.instance }} has been above 85% for 15
+            minutes. Current value: {{ $value | printf "%.1f" }}%.
+            Investigate running processes and consider scaling.
+          runbook_url: "https://wiki.example.com/runbooks/high-cpu"
+
+      # Critical threshold: CPU above 95% for 10 minutes
+      - alert: CriticalCpuUsage
+        expr: >
+          (
+            1 - avg without (cpu) (
+              irate(node_cpu_seconds_total{mode="idle"}[5m])
+            )
+          ) * 100 > 95
+        for: 10m
+        labels:
+          severity: critical
+          team: infrastructure
+        annotations:
+          summary: "Critical CPU usage on {{ $labels.instance }}"
+          description: >
+            CPU usage on {{ $labels.instance }} is above 95% for 10 minutes.
+            Current value: {{ $value | printf "%.1f" }}%.
+            Immediate action required -- processes may be starved.
+          runbook_url: "https://wiki.example.com/runbooks/critical-cpu"
+
+      # -----------------------------------------------------------------------
+      # High Memory Usage
+      # -----------------------------------------------------------------------
+      # node_memory_MemAvailable_bytes is the best metric for "how much memory
+      # can applications actually use." It accounts for caches and buffers.
+      - alert: HighMemoryUsage
+        expr: >
+          (
+            1 - (
+              node_memory_MemAvailable_bytes
+              / node_memory_MemTotal_bytes
+            )
+          ) * 100 > 85
+        for: 15m
+        labels:
+          severity: warning
+          team: infrastructure
+        annotations:
+          summary: "High memory usage on {{ $labels.instance }}"
+          description: >
+            Memory usage on {{ $labels.instance }} is above 85% for 15 minutes.
+            Current value: {{ $value | printf "%.1f" }}%.
+            Check for memory leaks or consider adding more RAM.
+          runbook_url: "https://wiki.example.com/runbooks/high-memory"
+
+      - alert: CriticalMemoryUsage
+        expr: >
+          (
+            1 - (
+              node_memory_MemAvailable_bytes
+              / node_memory_MemTotal_bytes
+            )
+          ) * 100 > 95
+        for: 5m
+        labels:
+          severity: critical
+          team: infrastructure
+        annotations:
+          summary: "Critical memory usage on {{ $labels.instance }}"
+          description: >
+            Memory usage on {{ $labels.instance }} is above 95%.
+            Current value: {{ $value | printf "%.1f" }}%.
+            OOM killer may start terminating processes.
+          runbook_url: "https://wiki.example.com/runbooks/critical-memory"
+
+      # -----------------------------------------------------------------------
+      # Disk Space Running Low
+      # -----------------------------------------------------------------------
+      # Predict disk full in 24 hours using linear regression over 6 hours.
+      # predict_linear() is extremely useful -- instead of alerting on a
+      # static threshold, you alert on the trend. A disk at 70% but growing
+      # fast is more urgent than one at 80% that has been stable for months.
+      - alert: DiskSpaceLow
+        expr: >
+          (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}
+          ) * 100 < 20
+        for: 15m
+        labels:
+          severity: warning
+          team: infrastructure
+        annotations:
+          summary: "Disk space low on {{ $labels.instance }} ({{ $labels.mountpoint }})"
+          description: >
+            Filesystem {{ $labels.mountpoint }} on {{ $labels.instance }} has
+            less than 20% free space. Current available: {{ $value | printf "%.1f" }}%.
+            Clean up old logs, docker images, or expand the volume.
+          runbook_url: "https://wiki.example.com/runbooks/disk-space"
+
+      - alert: DiskSpaceCritical
+        expr: >
+          (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}
+          ) * 100 < 10
+        for: 5m
+        labels:
+          severity: critical
+          team: infrastructure
+        annotations:
+          summary: "Disk space critical on {{ $labels.instance }} ({{ $labels.mountpoint }})"
+          description: >
+            Filesystem {{ $labels.mountpoint }} on {{ $labels.instance }} has
+            less than 10% free space. Services may crash if disk fills up.
+          runbook_url: "https://wiki.example.com/runbooks/disk-space-critical"
+
+      # Predictive alert: disk will be full within 24 hours
+      - alert: DiskWillFillIn24Hours
+        expr: >
+          predict_linear(
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}[6h],
+            24 * 3600
+          ) < 0
+        for: 30m
+        labels:
+          severity: warning
+          team: infrastructure
+        annotations:
+          summary: "Disk predicted to fill within 24h on {{ $labels.instance }}"
+          description: >
+            Based on the trend over the last 6 hours, filesystem
+            {{ $labels.mountpoint }} on {{ $labels.instance }} will run out of
+            space within 24 hours. Proactive cleanup recommended.
+          runbook_url: "https://wiki.example.com/runbooks/disk-prediction"
+
+  # ---------------------------------------------------------------------------
+  # Application Alerts
+  # ---------------------------------------------------------------------------
+  # These monitor your application's golden signals:
+  #   - Latency (request duration)
+  #   - Traffic (request rate)
+  #   - Errors (error rate)
+  #   - Saturation (handled above in infrastructure alerts)
+  - name: application_alerts
+    interval: 15s
+    rules:
+
+      # -----------------------------------------------------------------------
+      # Application Down
+      # -----------------------------------------------------------------------
+      # The simplest and most important alert: "Is my service responding?"
+      # up{} is a special metric Prometheus sets to 1 if a scrape succeeds.
+      - alert: ApplicationDown
+        expr: up{job="flask-app"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          team: backend
+        annotations:
+          summary: "Application {{ $labels.instance }} is down"
+          description: >
+            Prometheus cannot scrape {{ $labels.job }} at {{ $labels.instance }}.
+            The service may have crashed or the network may be unreachable.
+            Check container logs with: docker logs flask-app
+          runbook_url: "https://wiki.example.com/runbooks/app-down"
+
+      # -----------------------------------------------------------------------
+      # High Error Rate (Golden Signal: Errors)
+      # -----------------------------------------------------------------------
+      # Alert when more than 5% of requests return 5xx status codes.
+      # This uses the rate of 5xx requests divided by the rate of all requests.
+      #
+      # Why rate() and not just the raw counter?
+      # Counters only go up. rate() calculates per-second increase, which
+      # gives you the actual request rate regardless of how long the counter
+      # has been running.
+      - alert: HighErrorRate
+        expr: >
+          (
+            sum(rate(http_requests_total{job="flask-app", status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total{job="flask-app"}[5m]))
+          ) * 100 > 5
+        for: 5m
+        labels:
+          severity: warning
+          team: backend
+        annotations:
+          summary: "High error rate on {{ $labels.job }}"
+          description: >
+            More than 5% of requests are returning 5xx errors over the last
+            5 minutes. Current error rate: {{ $value | printf "%.2f" }}%.
+            Check application logs for stack traces.
+          runbook_url: "https://wiki.example.com/runbooks/high-error-rate"
+          dashboard_url: "http://grafana:3000/d/flask-app/flask-application"
+
+      - alert: CriticalErrorRate
+        expr: >
+          (
+            sum(rate(http_requests_total{job="flask-app", status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total{job="flask-app"}[5m]))
+          ) * 100 > 25
+        for: 2m
+        labels:
+          severity: critical
+          team: backend
+        annotations:
+          summary: "Critical error rate on {{ $labels.job }}"
+          description: >
+            Over 25% of requests are failing. This likely indicates a major
+            outage. Current error rate: {{ $value | printf "%.2f" }}%.
+          runbook_url: "https://wiki.example.com/runbooks/critical-error-rate"
+
+      # -----------------------------------------------------------------------
+      # High Latency (Golden Signal: Latency)
+      # -----------------------------------------------------------------------
+      # p99 latency above 1 second. Uses histogram_quantile() to compute
+      # the 99th percentile from histogram buckets.
+      #
+      # Why p99 and not average?
+      # Averages hide outliers. If 99 requests take 10ms and 1 takes 10s,
+      # the average is 109ms -- looks fine! But that 1 user had a terrible
+      # experience. p99 catches this.
+      - alert: HighLatencyP99
+        expr: >
+          histogram_quantile(
+            0.99,
+            sum(rate(http_request_duration_seconds_bucket{job="flask-app"}[5m])) by (le)
+          ) > 1.0
+        for: 10m
+        labels:
+          severity: warning
+          team: backend
+        annotations:
+          summary: "High p99 latency on {{ $labels.job }}"
+          description: >
+            The 99th percentile request latency has been above 1 second for
+            10 minutes. Current p99: {{ $value | printf "%.2f" }}s.
+            Check for slow database queries or upstream dependencies.
+          runbook_url: "https://wiki.example.com/runbooks/high-latency"
+
+      # -----------------------------------------------------------------------
+      # Low Traffic (Golden Signal: Traffic)
+      # -----------------------------------------------------------------------
+      # A sudden drop in traffic can indicate a problem even when error rates
+      # look fine. If nobody is hitting your service, maybe DNS is broken,
+      # a load balancer is misconfigured, or an upstream service stopped
+      # sending requests.
+      - alert: LowTraffic
+        expr: >
+          sum(rate(http_requests_total{job="flask-app"}[10m])) < 0.1
+        for: 15m
+        labels:
+          severity: warning
+          team: backend
+        annotations:
+          summary: "Unusually low traffic on {{ $labels.job }}"
+          description: >
+            Request rate has dropped below 0.1 req/s for 15 minutes.
+            This may indicate an upstream problem, DNS issue, or load
+            balancer misconfiguration.
+          runbook_url: "https://wiki.example.com/runbooks/low-traffic"
+
+  # ---------------------------------------------------------------------------
+  # TLS / Certificate Alerts
+  # ---------------------------------------------------------------------------
+  # Certificate expiration alerts prevent outages caused by expired certs.
+  # These use metrics from the blackbox exporter.
+  - name: certificate_alerts
+    interval: 60s
+    rules:
+
+      # Alert 30 days before certificate expiry
+      - alert: CertificateExpiringSoon
+        expr: >
+          probe_ssl_earliest_cert_expiry - time() < 86400 * 30
+        for: 1h
+        labels:
+          severity: warning
+          team: infrastructure
+        annotations:
+          summary: "TLS certificate expiring soon for {{ $labels.instance }}"
+          description: >
+            The TLS certificate for {{ $labels.instance }} will expire in
+            less than 30 days. Renew it before it causes an outage.
+            Days remaining: {{ $value | humanizeDuration }}.
+          runbook_url: "https://wiki.example.com/runbooks/cert-renewal"
+
+      # Alert 7 days before certificate expiry -- escalate to critical
+      - alert: CertificateExpiringCritical
+        expr: >
+          probe_ssl_earliest_cert_expiry - time() < 86400 * 7
+        for: 1h
+        labels:
+          severity: critical
+          team: infrastructure
+        annotations:
+          summary: "TLS certificate expiring in < 7 days for {{ $labels.instance }}"
+          description: >
+            The TLS certificate for {{ $labels.instance }} will expire in
+            less than 7 days. This is urgent -- expired certificates cause
+            immediate user-facing outages.
+          runbook_url: "https://wiki.example.com/runbooks/cert-renewal-urgent"

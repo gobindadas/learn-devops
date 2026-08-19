@@ -1,0 +1,64 @@
+# =============================================================================
+# systemd Timer Unit: myapp-backup.timer
+# =============================================================================
+# Systemd timers are a modern replacement for cron jobs. Advantages over cron:
+#   - Logs go to the journal (journalctl -u myapp-backup)
+#   - Missed runs can be caught up (Persistent=true)
+#   - Dependencies on other services are supported
+#   - Resource controls (CPU, memory limits) via the associated service
+#   - No separate daemon to manage
+#
+# Install location: /etc/systemd/system/myapp-backup.timer
+#
+# Activation:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now myapp-backup.timer
+#
+# Check timer status:
+#   systemctl list-timers --all
+#   systemctl status myapp-backup.timer
+#
+# Manually trigger the associated service:
+#   sudo systemctl start myapp-backup.service
+# =============================================================================
+
+[Unit]
+Description=Daily backup timer for MyApp
+
+[Timer]
+# OnCalendar uses the systemd calendar event syntax:
+#
+#   Format: DayOfWeek Year-Month-Day Hour:Minute:Second
+#
+#   Examples:
+#     *-*-* 02:00:00        -- Every day at 2:00 AM
+#     Mon *-*-* 09:00:00    -- Every Monday at 9:00 AM
+#     *-*-01 00:00:00       -- First day of every month at midnight
+#     *-*-* *:00:00         -- Every hour on the hour
+#     *-*-* *:*:00          -- Every minute
+#     weekly                -- Shorthand for Mon *-*-* 00:00:00
+#     daily                 -- Shorthand for *-*-* 00:00:00
+#     hourly                -- Shorthand for *-*-* *:00:00
+#
+# Use 'systemd-analyze calendar "<expression>"' to validate and preview:
+#   systemd-analyze calendar "*-*-* 02:00:00"
+#
+OnCalendar=*-*-* 02:00:00
+
+# Persistent=true means that if the system was off when the timer should have
+# fired, it will trigger immediately on the next boot. Without this, the
+# missed run is simply skipped.
+Persistent=true
+
+# Add a random delay (up to 15 minutes) to spread load across a fleet of
+# servers. Prevents all machines from hitting the backup target at once.
+RandomizedDelaySec=15min
+
+# AccuracySec controls how precisely the timer fires. A larger value lets
+# systemd coalesce timers for power efficiency. For a daily backup, one
+# minute of drift is perfectly acceptable.
+AccuracySec=1min
+
+[Install]
+# timers.target is the standard target for timer units.
+WantedBy=timers.target

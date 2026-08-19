@@ -1,0 +1,358 @@
+# =============================================================================
+# ArgoCD AppProject
+# =============================================================================
+#
+# An AppProject provides a logical grouping of ArgoCD Applications. Projects
+# restrict what an Application can do:
+#   - Which Git repositories it can pull manifests from
+#   - Which clusters and namespaces it can deploy to
+#   - Which Kubernetes resource types it can create
+#   - Who can manage applications within the project (RBAC)
+#   - When syncs are allowed (sync windows / maintenance windows)
+#
+# The built-in "default" project has no restrictions. In production, always
+# create dedicated projects to enforce the principle of least privilege.
+#
+# Apply with:
+#   kubectl apply -f project.yml -n argocd
+#
+# =============================================================================
+
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: ecommerce
+  namespace: argocd
+
+  labels:
+    app.kubernetes.io/part-of: argocd
+    team: platform
+
+  # Finalizer prevents accidental deletion. When present, you must remove
+  # all Applications in this project before the project can be deleted.
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+
+spec:
+  # ---------------------------------------------------------------------------
+  # Description
+  # ---------------------------------------------------------------------------
+  description: >-
+    E-commerce platform project. Contains frontend, backend, and API gateway
+    applications deployed across dev, staging, and production environments.
+
+  # ---------------------------------------------------------------------------
+  # Source Repositories
+  # ---------------------------------------------------------------------------
+  # Whitelist of Git repositories that Applications in this project can
+  # reference. Use wildcards for organization-wide access.
+  # An empty list means NO repositories are allowed (deny-all default).
+  sourceRepos:
+    # Allow the primary GitOps configuration repository
+    - https://github.com/your-org/gitops-repo.git
+
+    # Allow any repository under the organization (use with caution)
+    - https://github.com/your-org/*
+
+    # Allow a specific Helm chart registry
+    - https://charts.example.com
+
+    # To allow all repositories (not recommended for production):
+    # - '*'
+
+  # ---------------------------------------------------------------------------
+  # Destinations
+  # ---------------------------------------------------------------------------
+  # Whitelist of clusters and namespaces that Applications in this project
+  # can deploy to. This prevents a team from accidentally (or intentionally)
+  # deploying to namespaces they don't own.
+  destinations:
+    # Development environment -- in-cluster
+    - server: https://kubernetes.default.svc
+      namespace: ecommerce-dev
+      name: in-cluster
+
+    - server: https://kubernetes.default.svc
+      namespace: ecommerce-dev-*
+      name: in-cluster
+
+    # Staging environment -- in-cluster
+    - server: https://kubernetes.default.svc
+      namespace: ecommerce-staging
+      name: in-cluster
+
+    # Production environment -- dedicated production cluster
+    # The cluster must be registered with ArgoCD first:
+    #   argocd cluster add prod-cluster-context
+    - server: https://prod-cluster.example.com:6443
+      namespace: ecommerce-prod
+      name: prod-cluster
+
+    # To allow all namespaces on a specific cluster:
+    # - server: https://kubernetes.default.svc
+    #   namespace: '*'
+
+  # ---------------------------------------------------------------------------
+  # Cluster Resource Whitelist
+  # ---------------------------------------------------------------------------
+  # By default, Applications cannot create cluster-scoped resources (those
+  # without a namespace, like ClusterRole, Namespace, PersistentVolume).
+  # Whitelist specific types that this project's applications need.
+  clusterResourceWhitelist:
+    # Allow creating Namespaces (needed if CreateNamespace=true in sync options)
+    - group: ""
+      kind: Namespace
+
+    # Allow ClusterRole and ClusterRoleBinding for RBAC
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+
+    # Allow IngressClass for ingress controller configuration
+    - group: networking.k8s.io
+      kind: IngressClass
+
+    # To allow ALL cluster-scoped resources (not recommended):
+    # - group: '*'
+    #   kind: '*'
+
+  # ---------------------------------------------------------------------------
+  # Cluster Resource Blacklist
+  # ---------------------------------------------------------------------------
+  # Explicitly deny certain cluster-scoped resources, even if they would
+  # be allowed by the whitelist. Blacklist takes precedence over whitelist.
+  clusterResourceBlacklist:
+    # Prevent applications from modifying CustomResourceDefinitions.
+    # CRDs should be managed by the platform team, not application teams.
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+
+    # Prevent modification of the ArgoCD configuration itself
+    - group: argoproj.io
+      kind: AppProject
+
+  # ---------------------------------------------------------------------------
+  # Namespace Resource Whitelist
+  # ---------------------------------------------------------------------------
+  # Restrict which namespaced resource types Applications can create.
+  # If empty, ALL namespaced resources are allowed (the default).
+  # Uncomment to restrict:
+  #
+  # namespaceResourceWhitelist:
+  #   - group: ""
+  #     kind: ConfigMap
+  #   - group: ""
+  #     kind: Secret
+  #   - group: ""
+  #     kind: Service
+  #   - group: ""
+  #     kind: ServiceAccount
+  #   - group: ""
+  #     kind: PersistentVolumeClaim
+  #   - group: apps
+  #     kind: Deployment
+  #   - group: apps
+  #     kind: StatefulSet
+  #   - group: batch
+  #     kind: Job
+  #   - group: batch
+  #     kind: CronJob
+  #   - group: networking.k8s.io
+  #     kind: Ingress
+  #   - group: networking.k8s.io
+  #     kind: NetworkPolicy
+  #   - group: autoscaling
+  #     kind: HorizontalPodAutoscaler
+  #   - group: policy
+  #     kind: PodDisruptionBudget
+
+  # ---------------------------------------------------------------------------
+  # Namespace Resource Blacklist
+  # ---------------------------------------------------------------------------
+  # Deny specific namespaced resources. Takes precedence over whitelist.
+  namespaceResourceBlacklist:
+    # Prevent applications from creating ResourceQuotas (platform team only)
+    - group: ""
+      kind: ResourceQuota
+    # Prevent applications from creating LimitRanges (platform team only)
+    - group: ""
+      kind: LimitRange
+
+  # ---------------------------------------------------------------------------
+  # Roles (Project-level RBAC)
+  # ---------------------------------------------------------------------------
+  # Define roles within this project. These are separate from ArgoCD's
+  # global RBAC. Roles are assigned to users/groups via policies.
+  #
+  # Policy format:
+  #   p, proj:<project>:<role>, <resource>, <action>, <project>/<object>, <allow/deny>
+  #
+  # Resources: applications, repositories, clusters, logs, exec
+  # Actions: get, create, update, delete, sync, override, action, invoke
+  roles:
+    # -------------------------------------------------------------------------
+    # Read-Only Role
+    # -------------------------------------------------------------------------
+    # Allows viewing application state, logs, and events but no modifications.
+    # Ideal for developers who need to monitor their deployments.
+    - name: read-only
+      description: Read-only access to all applications in this project
+      policies:
+        # Can view applications
+        - p, proj:ecommerce:read-only, applications, get, ecommerce/*, allow
+        # Can view application logs
+        - p, proj:ecommerce:read-only, logs, get, ecommerce/*, allow
+        # Can view application events
+        - p, proj:ecommerce:read-only, events, get, ecommerce/*, allow
+
+      # OIDC groups that map to this role.
+      # Members of these groups automatically get this role.
+      groups:
+        - ecommerce-developers
+        - ecommerce-oncall
+
+      # JWT tokens for programmatic access (e.g., CI/CD pipelines).
+      # Generate tokens with:
+      #   argocd proj role create-token ecommerce read-only
+      # jwtTokens:
+      #   - iat: 1700000000    # Issued-at timestamp (set by ArgoCD)
+
+    # -------------------------------------------------------------------------
+    # Developer Role
+    # -------------------------------------------------------------------------
+    # Allows syncing and managing applications but not deleting them.
+    # Suitable for application developers who own the deployment lifecycle.
+    - name: developer
+      description: Can sync and manage applications but not delete them
+      policies:
+        # Full read access
+        - p, proj:ecommerce:developer, applications, get, ecommerce/*, allow
+        # Can trigger syncs
+        - p, proj:ecommerce:developer, applications, sync, ecommerce/*, allow
+        # Can update application configuration
+        - p, proj:ecommerce:developer, applications, update, ecommerce/*, allow
+        # Can perform actions (restart, rollback via UI)
+        - p, proj:ecommerce:developer, applications, action/*, ecommerce/*, allow
+        # Can view and stream logs
+        - p, proj:ecommerce:developer, logs, get, ecommerce/*, allow
+        # Explicitly deny delete
+        - p, proj:ecommerce:developer, applications, delete, ecommerce/*, deny
+      groups:
+        - ecommerce-leads
+
+    # -------------------------------------------------------------------------
+    # Admin Role
+    # -------------------------------------------------------------------------
+    # Full access to the project. Can create, update, delete, and sync
+    # all applications. Assign sparingly.
+    - name: admin
+      description: Full administrative access to this project
+      policies:
+        - p, proj:ecommerce:admin, applications, *, ecommerce/*, allow
+        - p, proj:ecommerce:admin, repositories, *, ecommerce/*, allow
+        - p, proj:ecommerce:admin, logs, *, ecommerce/*, allow
+        - p, proj:ecommerce:admin, exec, *, ecommerce/*, allow
+        - p, proj:ecommerce:admin, events, *, ecommerce/*, allow
+      groups:
+        - platform-team
+        - sre-team
+
+    # -------------------------------------------------------------------------
+    # CI/CD Role
+    # -------------------------------------------------------------------------
+    # Minimal role for CI/CD pipelines. Can trigger syncs and check status
+    # but cannot modify application configuration.
+    - name: ci-cd
+      description: CI/CD pipeline access -- sync and status only
+      policies:
+        - p, proj:ecommerce:ci-cd, applications, get, ecommerce/*, allow
+        - p, proj:ecommerce:ci-cd, applications, sync, ecommerce/*, allow
+
+  # ---------------------------------------------------------------------------
+  # Sync Windows
+  # ---------------------------------------------------------------------------
+  # Sync windows define when ArgoCD is allowed or denied from syncing
+  # applications. This is useful for maintenance windows, change freezes,
+  # or ensuring deployments only happen during business hours.
+  #
+  # Window kinds:
+  #   allow  -- syncs are ONLY permitted during this window
+  #   deny   -- syncs are BLOCKED during this window
+  #
+  # If both allow and deny windows are active, deny takes precedence.
+  syncWindows:
+    # -------------------------------------------------------------------------
+    # Business Hours Only (Allow Window)
+    # -------------------------------------------------------------------------
+    # Only allow syncs Monday-Friday, 8:00-18:00 UTC.
+    # Prevents automatic deployments from happening overnight or on weekends
+    # when fewer engineers are available to respond to incidents.
+    - kind: allow
+      schedule: "0 8 * * 1-5"    # Cron: 8:00 UTC, Mon-Fri
+      duration: 10h               # Window stays open for 10 hours (until 18:00)
+      applications:
+        - "*"                     # Applies to all applications in this project
+      namespaces:
+        - "*"
+      clusters:
+        - prod-cluster            # Only restrict production cluster
+      manualSync: true            # Allow manual syncs even outside the window
+      timeZone: UTC
+
+    # -------------------------------------------------------------------------
+    # Change Freeze (Deny Window)
+    # -------------------------------------------------------------------------
+    # Block all syncs during the holiday change freeze.
+    # Overrides allow windows when active.
+    # Adjust the schedule and duration for your organization's freeze periods.
+    - kind: deny
+      schedule: "0 0 20 12 *"    # December 20th at midnight
+      duration: 288h              # 12 days (through January 1st)
+      applications:
+        - "*"
+      namespaces:
+        - "*"
+      clusters:
+        - "*"                     # Block all clusters
+      manualSync: false           # Even manual syncs are blocked
+      timeZone: UTC
+
+  # ---------------------------------------------------------------------------
+  # Orphaned Resources
+  # ---------------------------------------------------------------------------
+  # Monitor for "orphaned" resources -- resources in a project's destination
+  # namespaces that are NOT managed by any ArgoCD Application. These could be:
+  #   - Resources created manually via kubectl
+  #   - Resources left behind by a deleted application
+  #   - Resources from a different deployment tool
+  orphanedResources:
+    # Warn about orphaned resources in the ArgoCD UI
+    warn: true
+
+    # Ignore certain resources that are expected to exist outside ArgoCD
+    ignore:
+      # ConfigMaps created by the Kubernetes leader election mechanism
+      - group: ""
+        kind: ConfigMap
+        name: kube-root-ca.crt
+
+      # ServiceAccounts created automatically by Kubernetes
+      - group: ""
+        kind: ServiceAccount
+        name: default
+
+      # Events are created by the system, not by ArgoCD
+      - group: ""
+        kind: Event
+
+  # ---------------------------------------------------------------------------
+  # Signature Keys (Optional)
+  # ---------------------------------------------------------------------------
+  # Require that commits used by Applications in this project are signed
+  # with specific GPG keys. This ensures that only authorized contributors
+  # can trigger deployments.
+  #
+  # signatureKeys:
+  #   - keyID: ABCDEF1234567890
+  #   - keyID: 0987654321FEDCBA

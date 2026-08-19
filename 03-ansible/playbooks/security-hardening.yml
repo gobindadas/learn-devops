@@ -1,0 +1,447 @@
+# =============================================================================
+# Playbook: Security Hardening
+# =============================================================================
+#
+# Applies security best practices to all managed hosts. Based on CIS
+# (Center for Internet Security) benchmarks and common enterprise standards.
+#
+# Enterprise patterns demonstrated:
+#   - Defense in depth (multiple security layers)
+#   - Principle of least privilege
+#   - Audit logging for compliance
+#   - Idempotent security configuration
+#
+# WARNING: Review each section before applying to production. Some settings
+#   (like disabling root SSH) can lock you out if not properly planned.
+#
+# Usage:
+#   # Dry run first -- always review security changes before applying
+#   ansible-playbook -i inventory/hosts.yml playbooks/security-hardening.yml --check --diff
+#
+#   # Apply all hardening
+#   ansible-playbook -i inventory/hosts.yml playbooks/security-hardening.yml
+#
+#   # Apply only SSH hardening
+#   ansible-playbook -i inventory/hosts.yml playbooks/security-hardening.yml --tags ssh
+# =============================================================================
+---
+- name: Security hardening for all managed hosts
+  hosts: all
+  become: true
+
+  vars:
+    # SSH Configuration
+    ssh_port: 22
+    ssh_permit_root_login: "no"
+    ssh_password_authentication: "no"  # Keys only -- disable password login
+    ssh_max_auth_tries: 3
+    ssh_client_alive_interval: 300     # 5 minutes
+    ssh_client_alive_count_max: 2      # Disconnect after 10 min idle
+    ssh_allowed_users: "deploy ansible"
+
+    # Password Policy
+    password_max_days: 90
+    password_min_days: 7
+    password_min_length: 14
+    password_warn_age: 14
+
+    # Firewall
+    firewall_default_zone: public
+    firewall_allowed_services:
+      - ssh
+    firewall_allowed_ports:
+      - "{{ ssh_port }}/tcp"
+      - "9100/tcp"  # node_exporter (monitoring)
+
+    # Services to disable (reduce attack surface)
+    unnecessary_services:
+      - cups           # Printing -- not needed on servers
+      - avahi-daemon   # mDNS/DNS-SD -- not needed on servers
+      - rpcbind        # NFS/NIS -- disable if not using NFS
+      - postfix        # Mail -- disable if not sending mail from this host
+
+    # Audit rules
+    audit_log_max_size: 50  # MB
+    audit_rules:
+      # Monitor changes to user/group files
+      - "-w /etc/passwd -p wa -k identity"
+      - "-w /etc/group -p wa -k identity"
+      - "-w /etc/shadow -p wa -k identity"
+      - "-w /etc/gshadow -p wa -k identity"
+      # Monitor sudo usage
+      - "-w /etc/sudoers -p wa -k sudoers"
+      - "-w /etc/sudoers.d/ -p wa -k sudoers"
+      # Monitor SSH configuration changes
+      - "-w /etc/ssh/sshd_config -p wa -k sshd_config"
+      # Monitor cron changes
+      - "-w /etc/crontab -p wa -k cron"
+      - "-w /etc/cron.d/ -p wa -k cron"
+
+  handlers:
+    - name: Restart sshd
+      ansible.builtin.systemd:
+        name: sshd
+        state: restarted
+
+    - name: Restart auditd
+      # auditd requires a special restart command; systemctl restart doesn't
+      # always work reliably.
+      ansible.builtin.command:
+        cmd: service auditd restart
+      changed_when: true
+
+    - name: Restart firewalld
+      ansible.builtin.systemd:
+        name: firewalld
+        state: restarted
+
+    - name: Reload sysctl
+      ansible.builtin.command:
+        cmd: sysctl --system
+      changed_when: true
+
+  tasks:
+    # ========================================================================
+    # SSH Hardening
+    # ========================================================================
+    # SSH is the primary entry point to servers. Hardening it is the single
+    # most impactful security measure you can take.
+    # ========================================================================
+    - name: SSH hardening
+      tags: [ssh]
+      block:
+        - name: Configure sshd_config security settings
+          ansible.builtin.lineinfile:
+            path: /etc/ssh/sshd_config
+            regexp: "{{ item.regexp }}"
+            line: "{{ item.line }}"
+            state: present
+            validate: sshd -t -f %s  # Validate config before writing
+          loop:
+            # Disable root login -- use a regular user and sudo instead
+            - regexp: "^#?PermitRootLogin"
+              line: "PermitRootLogin {{ ssh_permit_root_login }}"
+            # Disable password authentication -- use SSH keys only
+            - regexp: "^#?PasswordAuthentication"
+              line: "PasswordAuthentication {{ ssh_password_authentication }}"
+            # Limit authentication attempts to prevent brute force
+            - regexp: "^#?MaxAuthTries"
+              line: "MaxAuthTries {{ ssh_max_auth_tries }}"
+            # Disconnect idle sessions
+            - regexp: "^#?ClientAliveInterval"
+              line: "ClientAliveInterval {{ ssh_client_alive_interval }}"
+            - regexp: "^#?ClientAliveCountMax"
+              line: "ClientAliveCountMax {{ ssh_client_alive_count_max }}"
+            # Disable insecure features
+            - regexp: "^#?X11Forwarding"
+              line: "X11Forwarding no"
+            - regexp: "^#?PermitEmptyPasswords"
+              line: "PermitEmptyPasswords no"
+            # Use only SSH Protocol 2 (Protocol 1 has known vulnerabilities)
+            - regexp: "^#?Protocol"
+              line: "Protocol 2"
+            # Disable host-based authentication
+            - regexp: "^#?HostbasedAuthentication"
+              line: "HostbasedAuthentication no"
+            # Log more details about SSH sessions
+            - regexp: "^#?LogLevel"
+              line: "LogLevel VERBOSE"
+            # Limit login grace time
+            - regexp: "^#?LoginGraceTime"
+              line: "LoginGraceTime 60"
+          notify: Restart sshd
+
+        - name: Restrict SSH access to specific users
+          ansible.builtin.lineinfile:
+            path: /etc/ssh/sshd_config
+            regexp: "^#?AllowUsers"
+            line: "AllowUsers {{ ssh_allowed_users }}"
+            state: present
+            validate: sshd -t -f %s
+          notify: Restart sshd
+
+        - name: Set correct permissions on sshd_config
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config
+            owner: root
+            group: root
+            mode: "0600"
+
+        - name: Ensure SSH is enabled and running
+          ansible.builtin.systemd:
+            name: sshd
+            state: started
+            enabled: true
+
+    # ========================================================================
+    # Password Policies
+    # ========================================================================
+    # Even when using SSH keys, password policies matter for sudo and
+    # local console access.
+    # ========================================================================
+    - name: Password policies
+      tags: [passwords]
+      block:
+        - name: Set password aging policies in login.defs
+          ansible.builtin.lineinfile:
+            path: /etc/login.defs
+            regexp: "{{ item.regexp }}"
+            line: "{{ item.line }}"
+          loop:
+            - regexp: "^PASS_MAX_DAYS"
+              line: "PASS_MAX_DAYS   {{ password_max_days }}"
+            - regexp: "^PASS_MIN_DAYS"
+              line: "PASS_MIN_DAYS   {{ password_min_days }}"
+            - regexp: "^PASS_MIN_LEN"
+              line: "PASS_MIN_LEN    {{ password_min_length }}"
+            - regexp: "^PASS_WARN_AGE"
+              line: "PASS_WARN_AGE   {{ password_warn_age }}"
+
+        - name: Install password quality library
+          ansible.builtin.package:
+            name: "{{ 'libpam-pwquality' if ansible_os_family == 'Debian' else 'pam_pwquality' }}"
+            state: present
+
+        - name: Configure password quality requirements
+          ansible.builtin.lineinfile:
+            path: /etc/security/pwquality.conf
+            regexp: "{{ item.regexp }}"
+            line: "{{ item.line }}"
+          loop:
+            - regexp: "^#?minlen"
+              line: "minlen = {{ password_min_length }}"
+            - regexp: "^#?dcredit"
+              line: "dcredit = -1"   # At least 1 digit
+            - regexp: "^#?ucredit"
+              line: "ucredit = -1"   # At least 1 uppercase letter
+            - regexp: "^#?lcredit"
+              line: "lcredit = -1"   # At least 1 lowercase letter
+            - regexp: "^#?ocredit"
+              line: "ocredit = -1"   # At least 1 special character
+            - regexp: "^#?maxrepeat"
+              line: "maxrepeat = 3"  # No more than 3 repeated characters
+
+    # ========================================================================
+    # Firewall Configuration
+    # ========================================================================
+    - name: Firewall configuration
+      tags: [firewall]
+      block:
+        - name: Install firewalld
+          ansible.builtin.package:
+            name: firewalld
+            state: present
+
+        - name: Enable and start firewalld
+          ansible.builtin.systemd:
+            name: firewalld
+            state: started
+            enabled: true
+
+        - name: Set default firewall zone
+          ansible.builtin.command:
+            cmd: "firewall-cmd --set-default-zone={{ firewall_default_zone }}"
+          register: zone_result
+          changed_when: "'ZONE_ALREADY_SET' not in zone_result.stderr"
+
+        - name: Allow essential services through firewall
+          ansible.posix.firewalld:
+            service: "{{ item }}"
+            permanent: true
+            immediate: true
+            state: enabled
+            zone: "{{ firewall_default_zone }}"
+          loop: "{{ firewall_allowed_services }}"
+
+        - name: Allow essential ports through firewall
+          ansible.posix.firewalld:
+            port: "{{ item }}"
+            permanent: true
+            immediate: true
+            state: enabled
+            zone: "{{ firewall_default_zone }}"
+          loop: "{{ firewall_allowed_ports }}"
+
+        # Enterprise pattern: Explicitly deny everything else. The public
+        # zone does this by default, but being explicit documents intent.
+        - name: Ensure default zone rejects unlisted traffic
+          ansible.builtin.command:
+            cmd: "firewall-cmd --permanent --zone={{ firewall_default_zone }} --set-target=DROP"
+          register: target_result
+          changed_when: "'ALREADY_SET' not in target_result.stderr"
+          notify: Restart firewalld
+
+    # ========================================================================
+    # Disable Unnecessary Services
+    # ========================================================================
+    # Enterprise pattern: Reduce the attack surface by disabling services
+    # that are not needed. Each running service is a potential vulnerability.
+    # ========================================================================
+    - name: Disable unnecessary services
+      tags: [services]
+      block:
+        - name: Check which unnecessary services exist
+          ansible.builtin.command:
+            cmd: "systemctl list-unit-files {{ item }}.service"
+          register: service_check
+          loop: "{{ unnecessary_services }}"
+          changed_when: false
+          failed_when: false
+
+        - name: Stop and disable unnecessary services
+          ansible.builtin.systemd:
+            name: "{{ item.item }}"
+            state: stopped
+            enabled: false
+            masked: true  # Prevents the service from being started even manually
+          loop: "{{ service_check.results }}"
+          when: item.rc == 0 and 'enabled' in item.stdout
+          loop_control:
+            label: "{{ item.item }}"  # Clean output -- show service name only
+
+    # ========================================================================
+    # Kernel Security Parameters
+    # ========================================================================
+    - name: Configure kernel security parameters
+      tags: [kernel]
+      ansible.posix.sysctl:
+        name: "{{ item.name }}"
+        value: "{{ item.value }}"
+        sysctl_set: true
+        state: present
+        reload: true
+        sysctl_file: /etc/sysctl.d/99-security.conf
+      loop:
+        # Disable IP forwarding (unless this is a router)
+        - name: net.ipv4.ip_forward
+          value: "0"
+        # Ignore ICMP redirects (prevents man-in-the-middle attacks)
+        - name: net.ipv4.conf.all.accept_redirects
+          value: "0"
+        - name: net.ipv4.conf.default.accept_redirects
+          value: "0"
+        # Don't send ICMP redirects
+        - name: net.ipv4.conf.all.send_redirects
+          value: "0"
+        # Enable SYN flood protection
+        - name: net.ipv4.tcp_syncookies
+          value: "1"
+        # Log suspicious packets (spoofed, source-routed, redirects)
+        - name: net.ipv4.conf.all.log_martians
+          value: "1"
+        # Ignore broadcast ICMP (prevents smurf attacks)
+        - name: net.ipv4.icmp_echo_ignore_broadcasts
+          value: "1"
+        # Enable address spoofing protection
+        - name: net.ipv4.conf.all.rp_filter
+          value: "1"
+        # Restrict access to kernel logs
+        - name: kernel.dmesg_restrict
+          value: "1"
+      loop_control:
+        label: "{{ item.name }} = {{ item.value }}"
+
+    # ========================================================================
+    # Audit Logging
+    # ========================================================================
+    # Enterprise pattern: Audit logging is essential for compliance frameworks
+    # like SOC2, PCI-DSS, and HIPAA. The auditd service records system calls
+    # and file access for security analysis.
+    # ========================================================================
+    - name: Audit logging configuration
+      tags: [audit]
+      block:
+        - name: Install audit packages
+          ansible.builtin.package:
+            name:
+              - audit
+              - "{{ 'audispd-plugins' if ansible_os_family == 'RedHat' else 'auditd' }}"
+            state: present
+
+        - name: Configure audit log retention
+          ansible.builtin.lineinfile:
+            path: /etc/audit/auditd.conf
+            regexp: "{{ item.regexp }}"
+            line: "{{ item.line }}"
+          loop:
+            - regexp: "^max_log_file ="
+              line: "max_log_file = {{ audit_log_max_size }}"
+            - regexp: "^max_log_file_action ="
+              line: "max_log_file_action = ROTATE"
+            - regexp: "^num_logs ="
+              line: "num_logs = 10"
+            - regexp: "^space_left_action ="
+              line: "space_left_action = email"
+          notify: Restart auditd
+
+        - name: Deploy audit rules
+          ansible.builtin.copy:
+            content: |
+              # Managed by Ansible -- do not edit manually
+              # Security audit rules based on CIS benchmarks
+              #
+              # Each rule monitors file changes (-w) or system calls (-a).
+              # The -k flag sets a key for filtering in audit logs.
+              #
+              {% for rule in audit_rules %}
+              {{ rule }}
+              {% endfor %}
+
+              # Make the audit configuration immutable until next reboot.
+              # This prevents an attacker from disabling auditing.
+              # NOTE: Uncomment the line below after testing. Once active,
+              # audit rules cannot be changed without a reboot.
+              # -e 2
+            dest: /etc/audit/rules.d/99-security.rules
+            owner: root
+            group: root
+            mode: "0640"
+          notify: Restart auditd
+
+        - name: Enable and start auditd
+          ansible.builtin.systemd:
+            name: auditd
+            state: started
+            enabled: true
+
+    # ========================================================================
+    # File Permission Hardening
+    # ========================================================================
+    - name: Secure critical file permissions
+      tags: [permissions]
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - path: /etc/passwd
+          mode: "0644"
+        - path: /etc/shadow
+          mode: "0640"
+        - path: /etc/group
+          mode: "0644"
+        - path: /etc/gshadow
+          mode: "0640"
+        - path: /etc/crontab
+          mode: "0600"
+        - path: /boot/grub2
+          mode: "0700"
+      loop_control:
+        label: "{{ item.path }} -> {{ item.mode }}"
+      # Some paths may not exist on all systems (e.g., /boot/grub2 vs /boot/grub)
+      failed_when: false
+
+    # ========================================================================
+    # Summary
+    # ========================================================================
+    - name: Security hardening summary
+      ansible.builtin.debug:
+        msg: |
+          === Security Hardening Applied to {{ inventory_hostname }} ===
+          SSH: Root login disabled, key-only auth, max {{ ssh_max_auth_tries }} attempts
+          Passwords: Min {{ password_min_length }} chars, expires every {{ password_max_days }} days
+          Firewall: Default DROP, allowed: {{ firewall_allowed_services | join(', ') }}
+          Disabled services: {{ unnecessary_services | join(', ') }}
+          Audit: Monitoring identity files, sudoers, SSH config, cron
+      tags: [always]

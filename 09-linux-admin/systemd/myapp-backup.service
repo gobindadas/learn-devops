@@ -1,0 +1,57 @@
+# =============================================================================
+# systemd Service Unit: myapp-backup.service
+# =============================================================================
+# This service is triggered by myapp-backup.timer. It runs once (Type=oneshot),
+# executes the backup, and exits.
+#
+# Systemd automatically associates a .timer with a .service of the same name.
+# No explicit reference between them is needed beyond matching filenames.
+#
+# Install location: /etc/systemd/system/myapp-backup.service
+#
+# Test manually:
+#   sudo systemctl start myapp-backup.service
+#   journalctl -u myapp-backup.service -f
+# =============================================================================
+
+[Unit]
+Description=MyApp daily database and file backup
+
+# Run after the network and database are available.
+After=network.target postgresql.service
+
+# Weak dependency: prefer PostgreSQL to be running, but proceed without it
+# (the backup script should handle a missing database gracefully).
+Wants=postgresql.service
+
+[Service]
+# oneshot: the process runs to completion and exits. systemd considers the
+# service "active" while it is running and "inactive" when it finishes.
+Type=oneshot
+
+# Run as a dedicated backup user with minimal privileges.
+User=myapp
+Group=myapp
+
+# The backup script to execute.
+# This could be the 05-backup-script.sh from the shell-scripting module.
+ExecStart=/opt/myapp/scripts/backup.sh --config /opt/myapp/config/backup.yaml
+
+# Backups can take a while. Allow up to 1 hour before systemd kills the process.
+TimeoutStartSec=3600
+
+# Load environment from file (database credentials, S3 bucket, etc.).
+EnvironmentFile=-/opt/myapp/.env
+
+# Security hardening.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/myapp/backups /var/log/myapp
+PrivateTmp=true
+
+# Note: no [Install] section is needed. This service is activated by
+# myapp-backup.timer, not by "systemctl enable". If you also want to
+# enable it standalone, add:
+# [Install]
+# WantedBy=multi-user.target

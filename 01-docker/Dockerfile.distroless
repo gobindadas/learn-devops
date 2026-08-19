@@ -1,0 +1,66 @@
+# ==========================================================================
+# Dockerfile.distroless -- Maximum-security container image
+# ==========================================================================
+# Google's "distroless" images contain ONLY the application runtime -- no
+# shell, no package manager, no coreutils.  This dramatically shrinks the
+# attack surface because an attacker who gains code execution inside the
+# container has no tools to work with (no bash, no curl, no wget).
+#
+# Trade-offs:
+#   - You cannot exec into the container to debug (by design).
+#   - You must compile / install everything in a builder stage.
+#   - Some observability tools that shell into containers will not work.
+#
+# For debugging during development, use Dockerfile.multistage instead
+# and switch to distroless only for production deployments.
+# ==========================================================================
+
+
+# =============================  BUILD STAGE  ==============================
+FROM python:3.12-slim AS builder
+
+WORKDIR /build
+
+# Build inside a virtual environment so we get a self-contained directory
+# tree that we can copy wholesale into the distroless image.
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY app/requirements.txt .
+RUN pip install --no-cache-dir --upgrade pip setuptools \
+    && pip install --no-cache-dir -r requirements.txt
+
+# Copy application code into the venv's site so everything lives together.
+COPY app/ /opt/app/
+
+
+# ===========================  RUNTIME STAGE  ==============================
+# The :nonroot tag runs as uid 65534 by default, so we do not need to
+# create a user.  The :debug tag includes a busybox shell if you ever
+# need to troubleshoot (use it only in staging, never in production).
+FROM gcr.io/distroless/python3-debian12:nonroot AS runtime
+
+LABEL org.opencontainers.image.title="task-manager-distroless"
+LABEL org.opencontainers.image.description="Task Manager REST API -- distroless build"
+LABEL org.opencontainers.image.version="1.0.0"
+
+# Copy the virtual environment and application code from the builder.
+COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder /opt/app /opt/app
+
+WORKDIR /opt/app
+
+ENV PATH="/opt/venv/bin:$PATH" \
+    FLASK_ENV=production \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+EXPOSE 5000
+
+# Distroless images have no shell, so we MUST use the exec form of
+# ENTRYPOINT/CMD (JSON array).  The shell form would fail because there
+# is no /bin/sh to interpret it.
+#
+# We call gunicorn via its full path inside the venv to be explicit.
+ENTRYPOINT ["/opt/venv/bin/python", "-m", "gunicorn"]
+CMD ["-w", "4", "-b", "0.0.0.0:5000", "server:app"]

@@ -1,0 +1,58 @@
+# ---------------------------------------------------------
+# Terraform .gitignore
+# ---------------------------------------------------------
+# These patterns keep secrets, local state, and generated
+# artifacts out of version control.
+
+# --- Local state files ---
+# State contains sensitive data (resource IDs, passwords,
+# outputs). In enterprise, state lives in a remote backend
+# (S3, GCS, Terraform Cloud) -- never in git.
+*.tfstate
+*.tfstate.*
+
+# --- State backup ---
+*.backup
+
+# --- Crash logs ---
+crash.log
+crash.*.log
+
+# --- Dependency lock file ---
+# .terraform.lock.hcl IS committed (it pins provider
+# versions for reproducibility). Do NOT ignore it.
+# The .terraform directory, however, contains downloaded
+# providers and modules -- large binaries that should not
+# be committed.
+.terraform/
+
+# --- Variable files that may contain secrets ---
+# terraform.tfvars is fine for non-secret defaults, but
+# any file matching *.auto.tfvars or named
+# secret.tfvars / credentials.tfvars should stay local.
+# Uncomment the line below if your tfvars contain secrets:
+# *.tfvars
+
+# --- Plan files ---
+# Binary plan files can contain secrets.
+*.tfplan
+*tfplan*
+
+# --- Override files ---
+# override.tf and override.tf.json are loaded automatically
+# and are meant for local-only tweaks.
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# --- CLI config ---
+.terraformrc
+terraform.rc
+
+# --- IDE / editor ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

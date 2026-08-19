@@ -1,0 +1,344 @@
+# =============================================================================
+# Playbook: Web Server Setup (Nginx)
+# =============================================================================
+#
+# Installs and configures Nginx with SSL, firewall rules, and monitoring.
+#
+# Enterprise patterns demonstrated:
+#   - Idempotency: Every task checks current state before making changes
+#   - Tags: Allow selective execution of subsets of tasks
+#   - Handlers: Services restart only when configuration actually changes
+#   - Block/Rescue/Always: Structured error handling
+#   - Variables: Configurable via group_vars, host_vars, or extra vars
+#
+# Usage:
+#   # Full run
+#   ansible-playbook -i inventory/hosts.yml playbooks/setup-webserver.yml
+#
+#   # Dry run (check mode)
+#   ansible-playbook -i inventory/hosts.yml playbooks/setup-webserver.yml --check --diff
+#
+#   # Only install packages
+#   ansible-playbook -i inventory/hosts.yml playbooks/setup-webserver.yml --tags packages
+#
+#   # Only update Nginx configuration
+#   ansible-playbook -i inventory/hosts.yml playbooks/setup-webserver.yml --tags nginx-config
+# =============================================================================
+---
+- name: Configure web servers with Nginx
+  hosts: webservers
+  become: true  # Run tasks with sudo (privilege escalation)
+
+  # --------------------------------------------------------------------------
+  # Variables
+  # --------------------------------------------------------------------------
+  # These can be overridden by group_vars, host_vars, or --extra-vars.
+  # The precedence order (lowest to highest) is:
+  #   role defaults < inventory vars < playbook vars < extra vars
+  # --------------------------------------------------------------------------
+  vars:
+    nginx_user: www-data
+    nginx_worker_processes: "{{ ansible_processor_vcpus | default(2) }}"
+    nginx_worker_connections: 1024
+    nginx_keepalive_timeout: 65
+    nginx_server_name: "{{ inventory_hostname }}"
+    ssl_certificate_path: /etc/ssl/certs/server.crt
+    ssl_private_key_path: /etc/ssl/private/server.key
+    document_root: /var/www/html
+    http_port: 80
+    https_port: 443
+    firewall_allowed_ports:
+      - "{{ http_port }}/tcp"
+      - "{{ https_port }}/tcp"
+    nginx_log_dir: /var/log/nginx
+    health_check_path: /health
+
+  # --------------------------------------------------------------------------
+  # Pre-tasks run before roles and tasks. Use them for validation.
+  # --------------------------------------------------------------------------
+  pre_tasks:
+    - name: Validate target OS family
+      ansible.builtin.assert:
+        that:
+          - ansible_os_family in ['Debian', 'RedHat']
+        fail_msg: "Unsupported OS family: {{ ansible_os_family }}. This playbook supports Debian and RedHat."
+        success_msg: "OS family {{ ansible_os_family }} is supported."
+      tags: [always]  # "always" tag runs even when other tags are specified
+
+    - name: Display deployment information
+      ansible.builtin.debug:
+        msg: |
+          Deploying Nginx to {{ inventory_hostname }}
+          OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
+          HTTP Port: {{ http_port }}
+          SSL Enabled: {{ ssl_enabled | default(false) }}
+      tags: [always]
+
+  # --------------------------------------------------------------------------
+  # Handlers
+  # --------------------------------------------------------------------------
+  # Handlers run only when notified by a task, and only once at the end of
+  # the play (even if multiple tasks notify the same handler). This prevents
+  # unnecessary service restarts.
+  # --------------------------------------------------------------------------
+  handlers:
+    - name: Restart nginx
+      ansible.builtin.systemd:
+        name: nginx
+        state: restarted
+        daemon_reload: true
+      # Enterprise pattern: Validate configuration before restarting.
+      # If the config is invalid, the restart will fail gracefully.
+
+    - name: Reload nginx
+      ansible.builtin.systemd:
+        name: nginx
+        state: reloaded
+
+    - name: Restart firewalld
+      ansible.builtin.systemd:
+        name: firewalld
+        state: restarted
+
+  # --------------------------------------------------------------------------
+  # Tasks
+  # --------------------------------------------------------------------------
+  tasks:
+    # ========================================================================
+    # Package Installation
+    # ========================================================================
+    - name: Install required packages
+      tags: [packages]
+      block:
+        - name: Install Nginx and dependencies (Debian)
+          ansible.builtin.apt:
+            name:
+              - nginx
+              - openssl
+              - python3-passlib  # Required for htpasswd module
+            state: present
+            update_cache: true
+            cache_valid_time: 3600  # Don't update apt cache if updated within 1 hour
+          when: ansible_os_family == 'Debian'
+
+        - name: Install Nginx and dependencies (RedHat)
+          ansible.builtin.dnf:
+            name:
+              - nginx
+              - openssl
+              - python3-passlib
+            state: present
+          when: ansible_os_family == 'RedHat'
+
+    # ========================================================================
+    # Directory Structure
+    # ========================================================================
+    - name: Create required directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ nginx_user }}"
+        group: "{{ nginx_user }}"
+        mode: "0755"
+      loop:
+        - "{{ document_root }}"
+        - "{{ nginx_log_dir }}"
+        - /etc/nginx/conf.d
+        - /etc/nginx/ssl
+      tags: [nginx-config]
+
+    # ========================================================================
+    # SSL Certificate Handling
+    # ========================================================================
+    # Enterprise pattern: Use block/rescue/always for error handling.
+    # If SSL certificate deployment fails, fall back to a self-signed cert.
+    # ========================================================================
+    - name: SSL certificate management
+      tags: [ssl]
+      block:
+        - name: Copy SSL certificate
+          ansible.builtin.copy:
+            src: "files/ssl/{{ nginx_server_name }}.crt"
+            dest: "{{ ssl_certificate_path }}"
+            owner: root
+            group: root
+            mode: "0644"
+          notify: Reload nginx
+
+        - name: Copy SSL private key
+          ansible.builtin.copy:
+            src: "files/ssl/{{ nginx_server_name }}.key"
+            dest: "{{ ssl_private_key_path }}"
+            owner: root
+            group: root
+            mode: "0600"  # Private keys must be readable only by root
+          notify: Reload nginx
+
+      rescue:
+        # If the SSL files don't exist, generate a self-signed certificate.
+        # This is acceptable for development/staging but NOT for production.
+        - name: SSL certificate not found -- generating self-signed certificate
+          ansible.builtin.command:
+            cmd: >
+              openssl req -x509 -nodes -days 365 -newkey rsa:2048
+              -keyout {{ ssl_private_key_path }}
+              -out {{ ssl_certificate_path }}
+              -subj "/CN={{ nginx_server_name }}/O=Development/C=US"
+            creates: "{{ ssl_certificate_path }}"  # Idempotent -- skip if file exists
+          notify: Reload nginx
+
+        - name: Warn about self-signed certificate
+          ansible.builtin.debug:
+            msg: >
+              WARNING: Using a self-signed SSL certificate for {{ nginx_server_name }}.
+              Replace with a valid certificate from a trusted CA before going to production.
+
+      always:
+        # The "always" block runs regardless of success or failure above.
+        - name: Set correct permissions on SSL directory
+          ansible.builtin.file:
+            path: /etc/nginx/ssl
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+    # ========================================================================
+    # Nginx Configuration (Templating)
+    # ========================================================================
+    # Enterprise pattern: Use templates instead of static files. Templates
+    # let you inject variables (ports, server names, worker counts) so the
+    # same playbook works across environments.
+    # ========================================================================
+    - name: Deploy Nginx main configuration
+      ansible.builtin.template:
+        src: templates/nginx.conf.j2
+        dest: /etc/nginx/nginx.conf
+        owner: root
+        group: root
+        mode: "0644"
+        # Validate the config before writing. If validation fails, the old
+        # config stays in place and the task fails.
+        validate: nginx -t -c %s
+      notify: Reload nginx
+      tags: [nginx-config]
+
+    - name: Deploy virtual host configuration
+      ansible.builtin.template:
+        src: templates/vhost.conf.j2
+        dest: "/etc/nginx/conf.d/{{ nginx_server_name }}.conf"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload nginx
+      tags: [nginx-config]
+
+    - name: Remove default Nginx site (Debian)
+      ansible.builtin.file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      when: ansible_os_family == 'Debian'
+      notify: Reload nginx
+      tags: [nginx-config]
+
+    # ========================================================================
+    # Deploy Default Page
+    # ========================================================================
+    - name: Deploy default index page
+      ansible.builtin.copy:
+        content: |
+          <!DOCTYPE html>
+          <html>
+          <head><title>{{ nginx_server_name }}</title></head>
+          <body>
+            <h1>Welcome to {{ nginx_server_name }}</h1>
+            <p>Managed by Ansible</p>
+          </body>
+          </html>
+        dest: "{{ document_root }}/index.html"
+        owner: "{{ nginx_user }}"
+        group: "{{ nginx_user }}"
+        mode: "0644"
+      tags: [content]
+
+    - name: Deploy health check endpoint
+      ansible.builtin.copy:
+        content: "OK"
+        dest: "{{ document_root }}/health"
+        owner: "{{ nginx_user }}"
+        group: "{{ nginx_user }}"
+        mode: "0644"
+      tags: [content]
+
+    # ========================================================================
+    # Firewall Configuration
+    # ========================================================================
+    - name: Configure firewall rules
+      tags: [firewall]
+      block:
+        - name: Ensure firewalld is installed and running (RedHat)
+          ansible.builtin.systemd:
+            name: firewalld
+            state: started
+            enabled: true
+          when: ansible_os_family == 'RedHat'
+
+        - name: Open firewall ports (RedHat)
+          ansible.posix.firewalld:
+            port: "{{ item }}"
+            permanent: true
+            immediate: true
+            state: enabled
+          loop: "{{ firewall_allowed_ports }}"
+          when: ansible_os_family == 'RedHat'
+
+        - name: Open firewall ports (Debian with ufw)
+          community.general.ufw:
+            rule: allow
+            port: "{{ item.split('/')[0] }}"
+            proto: "{{ item.split('/')[1] }}"
+          loop: "{{ firewall_allowed_ports }}"
+          when: ansible_os_family == 'Debian'
+
+    # ========================================================================
+    # Service Management
+    # ========================================================================
+    - name: Enable and start Nginx
+      ansible.builtin.systemd:
+        name: nginx
+        state: started
+        enabled: true  # Start on boot
+      tags: [service]
+
+    # ========================================================================
+    # Verification
+    # ========================================================================
+    - name: Verify Nginx is responding
+      ansible.builtin.uri:
+        url: "http://localhost:{{ http_port }}{{ health_check_path }}"
+        return_content: true
+        status_code: 200
+      register: health_check
+      retries: 3
+      delay: 5  # Wait 5 seconds between retries
+      until: health_check.status == 200
+      tags: [verify]
+
+    - name: Display verification result
+      ansible.builtin.debug:
+        msg: "Nginx is healthy on {{ inventory_hostname }} -- HTTP {{ health_check.status }}"
+      tags: [verify]
+
+  # --------------------------------------------------------------------------
+  # Post-tasks run after all roles and tasks complete.
+  # --------------------------------------------------------------------------
+  post_tasks:
+    - name: Deployment summary
+      ansible.builtin.debug:
+        msg: |
+          === Deployment Complete ===
+          Host: {{ inventory_hostname }}
+          HTTP:  http://{{ ansible_host | default(inventory_hostname) }}:{{ http_port }}
+          HTTPS: https://{{ ansible_host | default(inventory_hostname) }}:{{ https_port }}
+          Document Root: {{ document_root }}
+      tags: [always]

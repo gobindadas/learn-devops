@@ -1,0 +1,147 @@
+# ==========================================================================
+# docker-compose.yml -- Multi-service stack for the Task Manager API
+# ==========================================================================
+# This file defines three services that mirror a typical microservice
+# deployment:
+#   1. app        -- The Flask REST API
+#   2. redis      -- In-memory cache / session store
+#   3. postgres   -- Persistent relational database
+#
+# Run with:  docker compose up -d
+# Logs:      docker compose logs -f app
+# Teardown:  docker compose down -v   (the -v flag removes named volumes)
+# ==========================================================================
+
+
+# --------------------------------------------------------------------------
+# Networks
+# --------------------------------------------------------------------------
+# Splitting traffic into frontend and backend networks is a defense-in-depth
+# pattern.  The app can reach both, but Redis and Postgres are isolated to
+# the backend network -- they are never directly reachable from the host or
+# from any future frontend-only service.
+# --------------------------------------------------------------------------
+networks:
+  frontend:
+    driver: bridge
+  backend:
+    driver: bridge
+
+
+# --------------------------------------------------------------------------
+# Named volumes
+# --------------------------------------------------------------------------
+# Named volumes persist data across container restarts and rebuilds.
+# Without them, a `docker compose down` would destroy your database.
+# --------------------------------------------------------------------------
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+
+
+services:
+  # ========================================================================
+  # Flask application
+  # ========================================================================
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.multistage
+    container_name: taskmanager-app
+    ports:
+      - "${APP_PORT:-5000}:5000"
+    environment:
+      - FLASK_ENV=${FLASK_ENV:-production}
+      - FLASK_PORT=5000
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-taskuser}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-taskdb}
+      - REDIS_URL=redis://redis:6379/0
+    env_file:
+      - .env
+    networks:
+      - frontend
+      - backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    # --- Resource limits --------------------------------------------------
+    # These prevent a runaway process from consuming all host resources.
+    # In Kubernetes you would set these in the Pod spec; in Compose you set
+    # them here.  The values below are conservative defaults for dev/staging.
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 128M
+    restart: unless-stopped
+
+  # ========================================================================
+  # Redis -- caching and session storage
+  # ========================================================================
+  redis:
+    image: redis:7-alpine
+    container_name: taskmanager-redis
+    # Expose Redis only on the backend network; no host port mapping needed
+    # unless you want to connect a local GUI client for debugging.
+    networks:
+      - backend
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+        reservations:
+          cpus: "0.1"
+          memory: 64M
+    restart: unless-stopped
+
+  # ========================================================================
+  # PostgreSQL -- persistent relational storage
+  # ========================================================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: taskmanager-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-taskuser}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_DB: ${POSTGRES_DB:-taskdb}
+    networks:
+      - backend
+    volumes:
+      # Mount the named volume to PostgreSQL's data directory so data
+      # survives container recreation.
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-taskuser} -d ${POSTGRES_DB:-taskdb}"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 128M
+    restart: unless-stopped

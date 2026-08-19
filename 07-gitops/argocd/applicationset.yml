@@ -1,0 +1,375 @@
+# =============================================================================
+# ArgoCD ApplicationSet
+# =============================================================================
+#
+# An ApplicationSet is a template that generates multiple ArgoCD Application
+# resources from a single definition. Instead of writing one Application
+# manifest per environment or cluster, you define a template and a generator
+# that produces the parameters to fill it.
+#
+# Use cases:
+#   - Deploy the same app to dev, staging, and production clusters
+#   - Auto-discover applications from a directory structure in Git
+#   - Deploy to dynamically registered clusters
+#   - Combine multiple generators for complex deployment matrices
+#
+# ApplicationSets are managed by the ApplicationSet Controller, which is
+# bundled with ArgoCD since version 2.3.
+#
+# Apply with:
+#   kubectl apply -f applicationset.yml -n argocd
+#
+# =============================================================================
+
+---
+# =============================================================================
+# Example 1: List Generator -- Multi-Environment Deployment
+# =============================================================================
+# The List generator defines an explicit list of parameter sets. Each set
+# generates one Application. This is the simplest generator and gives you
+# full control over what gets created.
+#
+# This example deploys the "frontend" application to three environments:
+# dev, staging, and production -- each with its own cluster and configuration.
+
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: frontend-environments
+  namespace: argocd
+
+  labels:
+    app.kubernetes.io/part-of: ecommerce-platform
+    app.kubernetes.io/managed-by: argocd-applicationset
+
+spec:
+  # ---------------------------------------------------------------------------
+  # Generators
+  # ---------------------------------------------------------------------------
+  # Generators produce parameter sets that are fed into the template below.
+  # Each parameter set produces one Application.
+  generators:
+    - list:
+        elements:
+          # -------------------------------------------------------------------
+          # Development environment
+          # -------------------------------------------------------------------
+          - cluster: in-cluster
+            clusterUrl: https://kubernetes.default.svc
+            environment: dev
+            namespace: ecommerce-dev
+            revision: main
+            replicaCount: "1"
+            autoSync: "true"
+            selfHeal: "true"
+            prune: "true"
+
+          # -------------------------------------------------------------------
+          # Staging environment
+          # -------------------------------------------------------------------
+          - cluster: in-cluster
+            clusterUrl: https://kubernetes.default.svc
+            environment: staging
+            namespace: ecommerce-staging
+            revision: main
+            replicaCount: "2"
+            autoSync: "true"
+            selfHeal: "true"
+            prune: "true"
+
+          # -------------------------------------------------------------------
+          # Production environment
+          # -------------------------------------------------------------------
+          # Production uses a dedicated cluster and deploys from a release tag
+          # instead of the main branch. Auto-sync is disabled so that
+          # production deployments require manual approval.
+          - cluster: prod-cluster
+            clusterUrl: https://prod-cluster.example.com:6443
+            environment: production
+            namespace: ecommerce-prod
+            revision: v1.5.0
+            replicaCount: "5"
+            autoSync: "false"
+            selfHeal: "true"
+            prune: "false"
+
+  # ---------------------------------------------------------------------------
+  # Template
+  # ---------------------------------------------------------------------------
+  # The template is an Application spec with placeholders ({{parameter}})
+  # that get filled by each element from the generator.
+  template:
+    metadata:
+      # Application name includes the environment for uniqueness
+      name: "frontend-{{environment}}"
+
+      namespace: argocd
+
+      labels:
+        app.kubernetes.io/name: frontend
+        app.kubernetes.io/part-of: ecommerce-platform
+        app.kubernetes.io/managed-by: argocd-applicationset
+        environment: "{{environment}}"
+        cluster: "{{cluster}}"
+
+      annotations:
+        notifications.argoproj.io/subscribe.on-sync-failed.slack: deployments-alerts
+
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+
+    spec:
+      project: ecommerce
+
+      source:
+        repoURL: https://github.com/your-org/gitops-repo.git
+        targetRevision: "{{revision}}"
+
+        # Each environment has its own Kustomize overlay directory
+        path: "apps/frontend/overlays/{{environment}}"
+
+      destination:
+        server: "{{clusterUrl}}"
+        namespace: "{{namespace}}"
+
+      syncPolicy:
+        syncOptions:
+          - CreateNamespace=true
+          - PruneLast=true
+          - ApplyOutOfSyncOnly=true
+          - ServerSideApply=true
+
+        retry:
+          limit: 3
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m
+
+      ignoreDifferences:
+        - group: apps
+          kind: Deployment
+          jsonPointers:
+            - /spec/replicas
+
+      revisionHistoryLimit: 5
+
+  # ---------------------------------------------------------------------------
+  # Strategy
+  # ---------------------------------------------------------------------------
+  # Controls how ApplicationSets handle Application updates and deletions.
+  strategy:
+    type: RollingSync
+    rollingSync:
+      steps:
+        # Step 1: sync dev first
+        - matchExpressions:
+            - key: environment
+              operator: In
+              values:
+                - dev
+        # Step 2: sync staging after dev is healthy
+        - matchExpressions:
+            - key: environment
+              operator: In
+              values:
+                - staging
+        # Step 3: sync production last
+        - matchExpressions:
+            - key: environment
+              operator: In
+              values:
+                - production
+
+  # ---------------------------------------------------------------------------
+  # Preservation and Safety
+  # ---------------------------------------------------------------------------
+  # preservedFields: fields in generated Applications that should not be
+  # overwritten by the ApplicationSet controller on the next reconciliation.
+  preservedFields:
+    annotations:
+      - notifications.argoproj.io/*
+
+  # templatePatch allows conditional modifications to the template.
+  # This uses Go templates to conditionally set the sync policy based
+  # on the autoSync parameter.
+  templatePatch: |
+    spec:
+      {{- if eq .autoSync "true" }}
+      syncPolicy:
+        automated:
+          selfHeal: {{ .selfHeal }}
+          prune: {{ .prune }}
+      {{- end }}
+
+---
+# =============================================================================
+# Example 2: Git Generator -- Directory Discovery
+# =============================================================================
+# The Git generator scans a Git repository and generates Applications based
+# on what it finds. This is powerful for monorepos where adding a new
+# application directory automatically creates the ArgoCD Application.
+#
+# With this generator, to add a new microservice:
+#   1. Create a new directory under apps/ (e.g., apps/payment-service/)
+#   2. Add your Kubernetes manifests
+#   3. Commit and push
+#   4. ArgoCD automatically creates and syncs the new Application
+
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: apps-discovery
+  namespace: argocd
+
+  labels:
+    app.kubernetes.io/part-of: ecommerce-platform
+    generator-type: git-directory
+
+spec:
+  generators:
+    # -------------------------------------------------------------------------
+    # Git Directory Generator
+    # -------------------------------------------------------------------------
+    # Scans the specified path in the Git repository and generates one
+    # Application for each subdirectory found. The directory name becomes
+    # a parameter ({{path.basename}}) that you can use in the template.
+    - git:
+        repoURL: https://github.com/your-org/gitops-repo.git
+        revision: main
+
+        directories:
+          # Include all directories under apps/
+          - path: apps/*
+
+          # Exclude specific directories that are not applications
+          - path: apps/shared-libraries
+            exclude: true
+          - path: apps/_templates
+            exclude: true
+
+  # The template uses {{path.basename}} which is automatically set to
+  # the directory name (e.g., "frontend", "backend", "api-gateway")
+  template:
+    metadata:
+      name: "{{path.basename}}"
+      namespace: argocd
+      labels:
+        app.kubernetes.io/name: "{{path.basename}}"
+        app.kubernetes.io/managed-by: argocd-applicationset
+        generator: git-directory
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+
+    spec:
+      project: ecommerce
+
+      source:
+        repoURL: https://github.com/your-org/gitops-repo.git
+        targetRevision: main
+        # {{path}} contains the full path (e.g., "apps/frontend")
+        path: "{{path}}"
+
+      destination:
+        server: https://kubernetes.default.svc
+        # Each app gets its own namespace derived from the directory name
+        namespace: "{{path.basename}}"
+
+      syncPolicy:
+        automated:
+          selfHeal: true
+          prune: true
+        syncOptions:
+          - CreateNamespace=true
+          - ApplyOutOfSyncOnly=true
+
+      revisionHistoryLimit: 5
+
+---
+# =============================================================================
+# Example 3: Matrix Generator -- Cross-Product of Apps and Clusters
+# =============================================================================
+# The Matrix generator combines two generators and produces the cross-product
+# of their parameter sets. This deploys every discovered app to every listed
+# cluster -- useful for deploying shared infrastructure across all clusters.
+
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: infra-all-clusters
+  namespace: argocd
+
+  labels:
+    app.kubernetes.io/part-of: platform-infrastructure
+    generator-type: matrix
+
+spec:
+  generators:
+    - matrix:
+        generators:
+          # First generator: list of target clusters
+          - list:
+              elements:
+                - cluster: dev-cluster
+                  clusterUrl: https://kubernetes.default.svc
+                  environment: dev
+                - cluster: staging-cluster
+                  clusterUrl: https://staging-cluster.example.com:6443
+                  environment: staging
+                - cluster: prod-cluster
+                  clusterUrl: https://prod-cluster.example.com:6443
+                  environment: production
+
+          # Second generator: discover infrastructure components from Git
+          - git:
+              repoURL: https://github.com/your-org/gitops-repo.git
+              revision: main
+              directories:
+                - path: infrastructure/*
+
+  # The cross-product means: for each cluster x each infrastructure component,
+  # create one Application. If you have 3 clusters and 4 infra components,
+  # this generates 12 Applications.
+  template:
+    metadata:
+      # Name combines the infra component and cluster for uniqueness
+      name: "{{path.basename}}-{{cluster}}"
+      namespace: argocd
+      labels:
+        app.kubernetes.io/name: "{{path.basename}}"
+        app.kubernetes.io/component: infrastructure
+        environment: "{{environment}}"
+        cluster: "{{cluster}}"
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+
+    spec:
+      project: ecommerce
+
+      source:
+        repoURL: https://github.com/your-org/gitops-repo.git
+        targetRevision: main
+        path: "{{path}}"
+
+      destination:
+        server: "{{clusterUrl}}"
+        namespace: "{{path.basename}}"
+
+      syncPolicy:
+        automated:
+          selfHeal: true
+          prune: true
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+
+      revisionHistoryLimit: 3
+
+  # goTemplate enables Go template syntax in the template (ArgoCD 2.5+).
+  # This is more powerful than the default {{ }} placeholder syntax and
+  # allows conditionals, loops, and string manipulation.
+  goTemplate: false
+
+  # goTemplateOptions configures Go template behavior when goTemplate is true.
+  # goTemplateOptions:
+  #   - missingkey=error    # Fail if a parameter is missing (safer)

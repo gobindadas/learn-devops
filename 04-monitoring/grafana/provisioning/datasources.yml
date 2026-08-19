@@ -1,0 +1,75 @@
+# =============================================================================
+# Grafana Datasource Provisioning
+# =============================================================================
+#
+# This file auto-configures data sources on Grafana startup. Without this,
+# you would need to manually add Prometheus and Loki through the Grafana UI.
+#
+# In enterprise environments, datasource provisioning ensures every Grafana
+# instance connects to the same backends consistently. It also means you can
+# spin up a fresh Grafana container and have it fully configured immediately.
+#
+# =============================================================================
+
+apiVersion: 1
+
+# deleteDatasources removes these datasources before re-adding them.
+# This ensures a clean state on restart.
+deleteDatasources:
+  - name: Prometheus
+    orgId: 1
+  - name: Loki
+    orgId: 1
+
+datasources:
+  # ---------------------------------------------------------------------------
+  # Prometheus -- Metrics
+  # ---------------------------------------------------------------------------
+  # Prometheus stores numeric time-series data (metrics). Grafana queries it
+  # using PromQL to build dashboards with graphs, gauges, and stat panels.
+  - name: Prometheus
+    type: prometheus
+    # "proxy" mode means Grafana's backend makes requests to Prometheus.
+    # "direct" mode would have the browser connect directly (not recommended
+    # in production because it exposes internal URLs to users).
+    access: proxy
+    # URL uses the Docker Compose service name. Inside the Docker network,
+    # containers resolve each other by service name.
+    url: http://prometheus:9090
+    # Set as the default datasource -- new panels use this unless changed.
+    isDefault: true
+    # Save this datasource in Grafana's database so it persists.
+    editable: true
+    jsonData:
+      # HTTP method for queries. POST is better for long queries.
+      httpMethod: POST
+      # Default scrape interval -- helps Grafana choose appropriate step sizes
+      timeInterval: "15s"
+      # Enable exemplar support (links traces to metrics, useful with Tempo)
+      exemplarTraceIdDestinations:
+        - name: traceID
+          datasourceUid: tempo
+    version: 1
+
+  # ---------------------------------------------------------------------------
+  # Loki -- Logs
+  # ---------------------------------------------------------------------------
+  # Loki stores log data. Grafana queries it using LogQL (similar to PromQL
+  # but for logs). Loki is designed to be cost-effective by only indexing
+  # labels, not the full log text.
+  - name: Loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    editable: true
+    jsonData:
+      # Maximum number of log lines to return per query
+      maxLines: 1000
+      # Derived fields let you extract values from log lines and create links.
+      # Example: extract a request ID and link to a trace in Jaeger/Tempo.
+      derivedFields:
+        - datasourceUid: prometheus
+          matcherRegex: 'request_id=(\w+)'
+          name: RequestID
+          url: ''
+    version: 1

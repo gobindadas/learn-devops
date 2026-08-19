@@ -1,0 +1,96 @@
+{
+    "version": "2.0",
+    "_description": "Azure Functions host configuration. This file controls runtime behavior for all functions in this app. Settings here apply globally — per-function config is done via decorators or function.json.",
+
+    "logging": {
+        "_description": "Controls log verbosity and Application Insights telemetry sampling.",
+        "applicationInsights": {
+            "samplingSettings": {
+                "isEnabled": true,
+                "maxTelemetryItemsPerSecond": 20,
+                "_description": "Adaptive sampling reduces telemetry volume in high-throughput scenarios. Set maxTelemetryItemsPerSecond to control the target rate. Disable sampling in dev/staging to capture all telemetry."
+            },
+            "enableLiveMetrics": true,
+            "enableDependencyTracking": true,
+            "httpAutoCollectionOptions": {
+                "enableHttpTriggerExtendedInfoCollection": true,
+                "enableW3CDistributedTracing": true,
+                "enableResponseHeaderInjection": true
+            }
+        },
+        "logLevel": {
+            "default": "Information",
+            "Host.Results": "Error",
+            "Function": "Information",
+            "Host.Aggregator": "Trace",
+            "_description": "Log levels: Trace, Debug, Information, Warning, Error, Critical, None. Set 'Function' to 'Debug' during development. 'Host.Results' at 'Error' reduces noise from the runtime's own invocation-result logs."
+        }
+    },
+
+    "functionTimeout": "00:10:00",
+    "_functionTimeout_description": "Maximum execution time per invocation. Consumption plan max: 10 minutes. Premium plan: 30 minutes (or unlimited with -1). Dedicated plan: unlimited. Functions exceeding this timeout are terminated by the runtime.",
+
+    "extensions": {
+        "http": {
+            "routePrefix": "api",
+            "maxOutstandingRequests": 200,
+            "maxConcurrentRequests": 100,
+            "dynamicThrottlesEnabled": false,
+            "_description": "routePrefix prepends to all HTTP trigger routes (e.g., /api/process). Set to empty string to remove. maxConcurrentRequests limits parallelism per instance — tune based on downstream service capacity. dynamicThrottlesEnabled auto-throttles when system counters (CPU, memory, threads) exceed thresholds."
+        },
+        "queues": {
+            "maxPollingInterval": "00:00:02",
+            "visibilityTimeout": "00:00:30",
+            "batchSize": 16,
+            "maxDequeueCount": 5,
+            "newBatchThreshold": 8,
+            "messageEncoding": "base64",
+            "_description": "batchSize: number of messages fetched per poll (max 32). visibilityTimeout: how long a message stays invisible after dequeue — if the function doesn't complete in this window, the message reappears for another instance. maxDequeueCount: after this many failed attempts, the message moves to the poison queue ({queue-name}-poison). newBatchThreshold: when in-progress count drops below this, fetch a new batch."
+        },
+        "durableTask": {
+            "hubName": "DataPipelineHub",
+            "storageProvider": {
+                "type": "AzureStorage",
+                "connectionStringName": "AzureWebJobsStorage"
+            },
+            "tracing": {
+                "traceInputsAndOutputs": false,
+                "traceReplayEvents": false
+            },
+            "maxConcurrentActivityFunctions": 10,
+            "maxConcurrentOrchestratorFunctions": 10,
+            "_description": "hubName isolates Durable Functions state — use different names per app to avoid collisions. traceInputsAndOutputs logs full payloads (disable in production for PII safety). maxConcurrent* settings limit parallelism to protect downstream dependencies."
+        },
+        "blobs": {
+            "maxDegreeOfParallelism": 8,
+            "_description": "Controls how many blob-triggered functions run concurrently per instance. For Event Grid-based blob triggers (recommended), this is the primary throughput lever."
+        }
+    },
+
+    "extensionBundle": {
+        "id": "Microsoft.Azure.Functions.ExtensionBundle",
+        "version": "[4.*, 5.0.0)",
+        "_description": "Extension bundles provide pre-built binding extensions (Durable Functions, Storage, Cosmos DB, Service Bus, etc.) without requiring explicit NuGet references. Version range [4.*, 5.0.0) covers the latest v4 bundles. Update the range when migrating to newer bundle versions."
+    },
+
+    "concurrency": {
+        "dynamicConcurrencyEnabled": true,
+        "snapshotPersistenceEnabled": true,
+        "_description": "Dynamic concurrency automatically adjusts per-function concurrency based on observed latency and throughput. snapshotPersistenceEnabled saves learned concurrency values across restarts so the runtime doesn't re-learn on every cold start."
+    },
+
+    "healthMonitor": {
+        "enabled": true,
+        "healthCheckInterval": "00:00:10",
+        "healthCheckWindow": "00:02:00",
+        "healthCheckThreshold": 6,
+        "counterThreshold": 0.80,
+        "_description": "The health monitor tracks system health (CPU, memory, thread count). If counterThreshold (80%) is exceeded for healthCheckThreshold checks within healthCheckWindow, the instance is considered unhealthy and the scale controller may add instances."
+    },
+
+    "watchDirectories": [],
+    "managedDependency": {
+        "enabled": false,
+        "_description": "When enabled, the runtime automatically installs Python packages from requirements.txt. Generally disabled for production — use CI/CD to build and deploy a consistent package set instead."
+    }
+}

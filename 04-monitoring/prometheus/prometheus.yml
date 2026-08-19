@@ -1,0 +1,244 @@
+# =============================================================================
+# Prometheus Configuration
+# =============================================================================
+#
+# Prometheus is a time-series database that scrapes (pulls) metrics from
+# targets at regular intervals. This file tells Prometheus:
+#   1. How often to scrape
+#   2. Where to find targets
+#   3. How to relabel metrics
+#   4. Where to find alerting rules
+#
+# Key concept -- Pull vs. Push:
+#   Prometheus PULLS metrics from /metrics endpoints on your services.
+#   This means your services must expose a /metrics HTTP endpoint.
+#   Libraries like prometheus_client (Python) or prom-client (Node) do this.
+#
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Global Settings
+# -----------------------------------------------------------------------------
+# These defaults apply to all scrape jobs unless overridden per-job.
+global:
+  # How often Prometheus scrapes targets. 15s is a good balance between
+  # resolution and load. Production systems often use 15s-60s.
+  # Shorter intervals = more data = more storage = more CPU.
+  scrape_interval: 15s
+
+  # How often Prometheus evaluates alerting and recording rules.
+  # This should generally match or be shorter than scrape_interval.
+  evaluation_interval: 15s
+
+  # Labels added to all time series and alerts produced by this Prometheus.
+  # Useful in federated setups where multiple Prometheus servers exist.
+  external_labels:
+    cluster: "learning-cluster"
+    environment: "development"
+
+# -----------------------------------------------------------------------------
+# Alerting Configuration
+# -----------------------------------------------------------------------------
+# Prometheus evaluates alert rules, but Alertmanager handles notifications.
+# This section tells Prometheus where to send fired alerts.
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - "alertmanager:9093"
+      # How long to wait before sending alerts. This helps batch alerts
+      # together so Alertmanager can group them properly.
+      timeout: 10s
+
+# -----------------------------------------------------------------------------
+# Rule Files
+# -----------------------------------------------------------------------------
+# Alerting rules and recording rules live in separate files.
+# Recording rules pre-compute expensive queries and store them as new metrics.
+# Alerting rules define conditions that trigger alerts.
+rule_files:
+  - "alert-rules.yml"
+  # You can add more rule files here:
+  # - "recording-rules.yml"
+  # - "slo-rules.yml"
+
+# -----------------------------------------------------------------------------
+# Scrape Configurations
+# -----------------------------------------------------------------------------
+# Each "job" defines a set of targets to scrape and how to scrape them.
+# A job groups similar targets -- all instances of the same service.
+#
+# The Four Golden Signals (Google SRE) guide what metrics to collect:
+#   1. Latency    -- How long requests take
+#   2. Traffic    -- How many requests per second
+#   3. Errors     -- How many requests fail
+#   4. Saturation -- How "full" is the service (CPU, memory, disk)
+#
+scrape_configs:
+
+  # ---------------------------------------------------------------------------
+  # Job 1: Prometheus Self-Monitoring
+  # ---------------------------------------------------------------------------
+  # Prometheus exposes its own metrics. This is useful for monitoring
+  # Prometheus itself -- scrape duration, storage size, rule evaluation time.
+  - job_name: "prometheus"
+    # Override global scrape_interval for this job if needed
+    scrape_interval: 10s
+    static_configs:
+      - targets: ["localhost:9090"]
+        labels:
+          # Custom labels added to all metrics from this job
+          service: "prometheus"
+          tier: "monitoring"
+
+  # ---------------------------------------------------------------------------
+  # Job 2: Node Exporter (Host Metrics)
+  # ---------------------------------------------------------------------------
+  # Node Exporter exposes hardware and OS metrics: CPU, memory, disk, network.
+  # This covers the "Saturation" golden signal at the infrastructure level.
+  #
+  # In production, you run one node-exporter per host/VM/node.
+  - job_name: "node-exporter"
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["node-exporter:9100"]
+        labels:
+          service: "node-exporter"
+          tier: "infrastructure"
+
+    # -------------------------------------------------------------------------
+    # Metric Relabeling
+    # -------------------------------------------------------------------------
+    # Relabeling lets you transform, filter, or rename metrics AFTER scraping.
+    # This is powerful for reducing cardinality (number of unique time series)
+    # which directly impacts Prometheus memory and storage.
+    metric_relabel_configs:
+      # Drop high-cardinality metrics you do not need.
+      # node_scrape_collector_duration_seconds has a "collector" label with
+      # many values. If you do not use it, drop it to save resources.
+      - source_labels: [__name__]
+        regex: "node_scrape_collector_duration_seconds"
+        action: drop
+
+      # Rename a metric for clarity.
+      # This is uncommon but useful during migrations.
+      # - source_labels: [__name__]
+      #   regex: "old_metric_name"
+      #   target_label: __name__
+      #   replacement: "new_metric_name"
+
+  # ---------------------------------------------------------------------------
+  # Job 3: Application Metrics (Flask App)
+  # ---------------------------------------------------------------------------
+  # Your application exposes custom metrics via /metrics endpoint.
+  # Libraries like prometheus_flask_instrumentator (Python) auto-generate
+  # request duration, request count, and response size metrics.
+  #
+  # These metrics cover three of the four golden signals:
+  #   - Latency:  http_request_duration_seconds (histogram)
+  #   - Traffic:  http_requests_total (counter)
+  #   - Errors:   http_requests_total{status=~"5.."} (counter with label)
+  - job_name: "flask-app"
+    scrape_interval: 10s
+    # The path where your app exposes metrics (default is /metrics)
+    metrics_path: "/metrics"
+    # Optional: set a scrape timeout shorter than scrape_interval
+    scrape_timeout: 5s
+    static_configs:
+      - targets: ["flask-app:5000"]
+        labels:
+          service: "flask-app"
+          tier: "application"
+          team: "backend"
+
+    # -------------------------------------------------------------------------
+    # Target Relabeling (relabel_configs)
+    # -------------------------------------------------------------------------
+    # relabel_configs run BEFORE the scrape. They can modify target labels,
+    # filter targets, or rewrite the scrape URL.
+    #
+    # Common use: add metadata from service discovery to the metric labels.
+    relabel_configs:
+      # Example: copy the instance address to a "host" label for readability
+      - source_labels: [__address__]
+        target_label: host
+        regex: "(.+):\\d+"
+        replacement: "${1}"
+
+  # ---------------------------------------------------------------------------
+  # Job 4: Blackbox Exporter (Probing)
+  # ---------------------------------------------------------------------------
+  # Blackbox exporter probes endpoints from the outside -- HTTP checks,
+  # TCP checks, DNS checks, ICMP (ping). This covers external availability,
+  # which is different from application-level metrics.
+  #
+  # Use case: "Is my website reachable?" vs. "How fast is it responding?"
+  # The blackbox exporter answers the first question.
+  - job_name: "blackbox-http"
+    scrape_interval: 30s
+    metrics_path: /probe
+    params:
+      module: [http_2xx]  # Check for HTTP 200 response
+    static_configs:
+      - targets:
+          # These are the URLs to probe, NOT the blackbox exporter address
+          - "http://flask-app:5000/health"
+          - "http://prometheus:9090/-/healthy"
+          - "http://grafana:3000/api/health"
+        labels:
+          probe_type: "http"
+
+    # Relabeling magic: rewrite __address__ so Prometheus scrapes the
+    # blackbox exporter but passes the probe target as a parameter.
+    relabel_configs:
+      # Store the target URL in the "instance" label
+      - source_labels: [__address__]
+        target_label: __param_target
+      # Set the actual scrape target to the blackbox exporter
+      - target_label: __address__
+        replacement: "blackbox-exporter:9115"
+      # Keep the original target as the "instance" label
+      - source_labels: [__param_target]
+        target_label: instance
+
+  # ---------------------------------------------------------------------------
+  # Job 5: DNS-Based Service Discovery (Example)
+  # ---------------------------------------------------------------------------
+  # In production, you rarely hardcode target addresses. Instead, you use
+  # service discovery. Prometheus supports many backends:
+  #   - Kubernetes (kubernetes_sd_configs)
+  #   - Consul (consul_sd_configs)
+  #   - AWS EC2 (ec2_sd_configs)
+  #   - DNS (dns_sd_configs)
+  #   - File-based (file_sd_configs)
+  #
+  # DNS SD is the simplest form: Prometheus resolves a DNS name and scrapes
+  # all IPs returned. Docker Compose DNS works for this example.
+  #
+  # Uncomment below if you have a DNS-resolvable service name:
+  #
+  # - job_name: "dns-discovered-services"
+  #   dns_sd_configs:
+  #     - names:
+  #         # Docker Compose service names resolve via DNS
+  #         - "flask-app"
+  #       type: "A"         # A-record lookup
+  #       port: 5000
+  #       refresh_interval: 30s
+  #   relabel_configs:
+  #     # Add a human-readable label from the discovered address
+  #     - source_labels: [__address__]
+  #       target_label: discovered_host
+
+  # ---------------------------------------------------------------------------
+  # Job 6: File-Based Service Discovery (Example)
+  # ---------------------------------------------------------------------------
+  # file_sd_configs watches JSON/YAML files for target lists. This is useful
+  # when your infrastructure automation (Ansible, Terraform) generates target
+  # files that Prometheus picks up automatically.
+  #
+  # - job_name: "file-discovered"
+  #   file_sd_configs:
+  #     - files:
+  #         - "/etc/prometheus/file_sd/*.yml"
+  #       refresh_interval: 5m

@@ -1,0 +1,99 @@
+# =============================================================================
+# Chrony Configuration (NTP)
+# =============================================================================
+#
+# Managed by Ansible -- do not edit manually.
+# Template: roles/common/templates/ntp.conf.j2
+#
+# This is a Jinja2 template. Ansible renders it with variables from:
+#   - role defaults (roles/common/defaults/main.yml)
+#   - group_vars (group_vars/all.yml)
+#   - host_vars
+#   - playbook vars
+#
+# Jinja2 syntax:
+#   {{ variable }}          -- insert a variable value
+#   {% for item in list %}  -- loop
+#   {% if condition %}      -- conditional
+#   {# comment #}           -- template comment (not in output)
+#
+# Enterprise pattern: Templates let you generate configuration files that
+# adapt to each host. The same template can produce different configs for
+# staging and production by changing variables, not the template itself.
+# =============================================================================
+
+# --------------------------------------------------------------------------
+# NTP Servers
+# --------------------------------------------------------------------------
+# The "server" directive specifies upstream NTP servers to synchronize with.
+# The "iburst" option sends a burst of packets at startup for faster initial
+# synchronization.
+{% for server in ntp_servers %}
+server {{ server }} iburst
+{% endfor %}
+
+{# -------------------------------------------------------------------------
+   In enterprise environments, you might have internal NTP servers.
+   Uncomment and configure these if your organization provides them.
+   Internal NTP servers are preferred because:
+     - They reduce external network dependency
+     - They ensure consistent time across your infrastructure
+     - They may be required for compliance (PCI-DSS, SOC2)
+   ------------------------------------------------------------------------- #}
+# server ntp1.internal.{{ org_domain }} iburst prefer
+# server ntp2.internal.{{ org_domain }} iburst
+
+# --------------------------------------------------------------------------
+# Record the rate at which the system clock gains/losses time.
+# --------------------------------------------------------------------------
+driftfile /var/lib/chrony/drift
+
+# --------------------------------------------------------------------------
+# Allow the system clock to be stepped in the first three updates if its
+# offset is larger than 1 second. After that, only slewing (gradual
+# adjustment) is used.
+# --------------------------------------------------------------------------
+makestep 1.0 3
+
+# --------------------------------------------------------------------------
+# Enable kernel synchronization of the real-time clock (RTC).
+# --------------------------------------------------------------------------
+rtcsync
+
+# --------------------------------------------------------------------------
+# Logging
+# --------------------------------------------------------------------------
+# Log timing measurements, statistics, and tracking info for debugging.
+logdir /var/log/chrony
+log measurements statistics tracking
+
+{% if environment == 'production' %}
+# --------------------------------------------------------------------------
+# Production-specific settings
+# --------------------------------------------------------------------------
+# In production, limit the maximum drift rate to catch hardware problems.
+maxdrift {{ ntp_max_drift }}
+
+# Serve time to other hosts on the local network (if this is an NTP server).
+# allow 10.0.0.0/8
+{% endif %}
+
+# --------------------------------------------------------------------------
+# Access Control
+# --------------------------------------------------------------------------
+# By default, deny all NTP client access to this host.
+# Only enable "allow" directives on designated NTP servers.
+{% if ntp_serve_clients | default(false) %}
+# This host serves NTP to the following networks:
+allow 10.0.0.0/8
+allow 172.16.0.0/12
+allow 192.168.0.0/16
+{% else %}
+# This host is an NTP client only, not a server.
+# No "allow" directives -- deny all client access.
+{% endif %}
+
+# --------------------------------------------------------------------------
+# Key-based authentication (optional, for high-security environments)
+# --------------------------------------------------------------------------
+# keyfile /etc/chrony.keys

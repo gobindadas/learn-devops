@@ -1,0 +1,102 @@
+# =============================================================================
+# Role: common - Default Variables
+# =============================================================================
+#
+# Default values for the "common" role. These have the LOWEST precedence
+# in Ansible's variable hierarchy, meaning they are easily overridden by:
+#   - inventory group_vars or host_vars
+#   - playbook vars
+#   - extra vars (--extra-vars on the command line)
+#
+# Enterprise pattern: Put sensible defaults here so the role works out of
+# the box without requiring callers to set every variable. Document each
+# variable with a comment explaining what it does and what values are valid.
+#
+# Variable precedence (lowest to highest):
+#   1. role defaults  <-- YOU ARE HERE (lowest priority)
+#   2. inventory file vars
+#   3. inventory group_vars
+#   4. inventory host_vars
+#   5. playbook vars
+#   6. role vars (roles/common/vars/main.yml -- rarely used)
+#   7. block vars
+#   8. task vars
+#   9. set_facts / registered vars
+#  10. extra vars (--extra-vars)  <-- highest priority, always wins
+# =============================================================================
+---
+
+# --------------------------------------------------------------------------
+# Organization
+# --------------------------------------------------------------------------
+org_name: "My Organization"
+org_domain: "example.com"
+environment: "development"
+
+# --------------------------------------------------------------------------
+# Package Management
+# --------------------------------------------------------------------------
+# List of packages to install on every managed host.
+# Override in group_vars/all.yml for your organization.
+common_packages:
+  - vim
+  - curl
+  - wget
+  - git
+  - unzip
+  - htop
+
+# Whether to apply security-only patches during the common role run.
+# Set to true in your scheduled patch window playbook runs.
+apply_security_patches: false
+
+# --------------------------------------------------------------------------
+# Timezone and NTP
+# --------------------------------------------------------------------------
+# Timezone for all servers. UTC is strongly recommended for servers to
+# avoid daylight saving time issues and simplify log correlation.
+timezone: "UTC"
+
+# NTP servers to synchronize time. Use internal NTP servers in production.
+ntp_servers:
+  - 0.pool.ntp.org
+  - 1.pool.ntp.org
+  - 2.pool.ntp.org
+  - 3.pool.ntp.org
+
+# Allow NTP time adjustment only if drift is under this value (seconds).
+# Large jumps may indicate a problem and should be investigated.
+ntp_max_drift: 0.05
+
+# --------------------------------------------------------------------------
+# User Management
+# --------------------------------------------------------------------------
+# Admin users to create on all managed hosts. Override in group_vars/all.yml
+# with your actual usernames and SSH keys.
+admin_users: []
+# Example:
+#   admin_users:
+#     - username: deploy
+#       comment: "Deployment Account"
+#       groups: ["wheel"]
+#       shell: /bin/bash
+#       state: present
+
+# --------------------------------------------------------------------------
+# Security
+# --------------------------------------------------------------------------
+ssh_port: 22
+selinux_state: enforcing
+
+# --------------------------------------------------------------------------
+# Monitoring
+# --------------------------------------------------------------------------
+node_exporter_port: 9100
+
+# --------------------------------------------------------------------------
+# Logging
+# --------------------------------------------------------------------------
+# Central syslog server. Leave empty to disable remote logging.
+syslog_server: ""
+syslog_port: 514
+syslog_protocol: "tcp"
