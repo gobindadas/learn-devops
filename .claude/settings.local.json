@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(chmod +x *)",
+      "Bash(python3 *)",
+      "Bash(command -v docker)",
+      "Bash(docker build *)",
+      "Bash(bash -n /home/godas/redhat-workspace/AI/github/learn-devops/01-docker/docker-security-scan.sh)",
+      "Bash(terraform version *)"
+    ]
+  }
+}

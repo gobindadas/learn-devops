@@ -1,0 +1,79 @@
+# Basic Pod Definition
+# A Pod is the smallest deployable unit in Kubernetes
+# Usually contains one container, but can have multiple (sidecar pattern)
+
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nginx-pod
+  labels:
+    app: nginx
+    tier: frontend
+spec:
+  # Single container pod
+  containers:
+  - name: nginx
+    image: nginx:1.21
+    ports:
+    - containerPort: 80
+      name: http
+    # Resource requests and limits (best practice)
+    resources:
+      requests:
+        memory: "64Mi"
+        cpu: "250m"
+      limits:
+        memory: "128Mi"
+        cpu: "500m"
+    # Environment variables
+    env:
+    - name: ENVIRONMENT
+      value: "development"
+    # Liveness probe (restart if unhealthy)
+    livenessProbe:
+      httpGet:
+        path: /
+        port: 80
+      initialDelaySeconds: 10
+      periodSeconds: 10
+    # Readiness probe (don't send traffic if not ready)
+    readinessProbe:
+      httpGet:
+        path: /
+        port: 80
+      initialDelaySeconds: 5
+      periodSeconds: 5
+
+---
+# Multi-container Pod (Sidecar Pattern)
+# Use case: Main app + logging sidecar
+apiVersion: v1
+kind: Pod
+metadata:
+  name: app-with-sidecar
+  labels:
+    app: multi-container-demo
+spec:
+  containers:
+  # Main application container
+  - name: app
+    image: busybox
+    command: ["/bin/sh"]
+    args: ["-c", "while true; do echo $(date) >> /var/log/app.log; sleep 5; done"]
+    volumeMounts:
+    - name: logs
+      mountPath: /var/log
+
+  # Sidecar container (reads logs from shared volume)
+  - name: log-reader
+    image: busybox
+    command: ["/bin/sh"]
+    args: ["-c", "tail -f /var/log/app.log"]
+    volumeMounts:
+    - name: logs
+      mountPath: /var/log
+
+  # Shared volume between containers
+  volumes:
+  - name: logs
+    emptyDir: {}

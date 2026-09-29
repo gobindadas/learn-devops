@@ -1,0 +1,148 @@
+# PostgreSQL Database - Single Instance
+# For development and learning
+
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    hostname: postgres
+    ports:
+      - "5432:5432"
+    environment:
+      # Database credentials (change in production!)
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: secret123
+      POSTGRES_DB: myapp
+
+      # Performance tuning
+      POSTGRES_SHARED_BUFFERS: 256MB
+      POSTGRES_EFFECTIVE_CACHE_SIZE: 1GB
+      POSTGRES_WORK_MEM: 16MB
+      POSTGRES_MAINTENANCE_WORK_MEM: 128MB
+
+      # Connection settings
+      POSTGRES_MAX_CONNECTIONS: 100
+
+    volumes:
+      # Persist data
+      - postgres-data:/var/lib/postgresql/data
+
+      # Initialization scripts (run on first startup)
+      - ./init-scripts:/docker-entrypoint-initdb.d
+
+      # Custom postgresql.conf (optional)
+      # - ./postgresql.conf:/etc/postgresql/postgresql.conf
+
+    networks:
+      - postgres-network
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+    # Resource limits
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+        reservations:
+          cpus: '1'
+          memory: 1G
+
+  # pgAdmin - Web-based PostgreSQL admin tool
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: pgadmin
+    ports:
+      - "5050:80"
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: admin123
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    volumes:
+      - pgadmin-data:/var/lib/pgadmin
+    networks:
+      - postgres-network
+    depends_on:
+      - postgres
+
+volumes:
+  postgres-data:
+  pgadmin-data:
+
+networks:
+  postgres-network:
+    driver: bridge
+
+# Usage:
+#
+# 1. Start PostgreSQL:
+#    docker-compose up -d
+#
+# 2. Connect with psql:
+#    docker exec -it postgres psql -U postgres -d myapp
+#
+# 3. Connect from host:
+#    psql -h localhost -U postgres -d myapp
+#    Password: secret123
+#
+# 4. Access pgAdmin:
+#    Open http://localhost:5050
+#    Login: admin@example.com / admin123
+#    Add server: postgres, port 5432, user postgres, password secret123
+#
+# 5. Run SQL file:
+#    docker exec -i postgres psql -U postgres -d myapp < script.sql
+#
+# 6. Backup database:
+#    docker exec postgres pg_dump -U postgres myapp > backup.sql
+#
+# 7. Restore database:
+#    docker exec -i postgres psql -U postgres myapp < backup.sql
+#
+# 8. View logs:
+#    docker-compose logs -f postgres
+#
+# 9. Stop PostgreSQL:
+#    docker-compose down
+#
+# 10. Clean up (remove data):
+#     docker-compose down -v
+#
+# Common SQL Commands:
+#
+# -- List databases
+# \l
+#
+# -- Connect to database
+# \c myapp
+#
+# -- List tables
+# \dt
+#
+# -- Describe table
+# \d table_name
+#
+# -- List users
+# \du
+#
+# -- Create table
+# CREATE TABLE users (
+#     id SERIAL PRIMARY KEY,
+#     email VARCHAR(255) UNIQUE NOT NULL,
+#     created_at TIMESTAMP DEFAULT NOW()
+# );
+#
+# -- Insert data
+# INSERT INTO users (email) VALUES ('alice@example.com');
+#
+# -- Query data
+# SELECT * FROM users;
+#
+# -- Exit
+# \q

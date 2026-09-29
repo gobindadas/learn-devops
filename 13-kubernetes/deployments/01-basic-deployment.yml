@@ -1,0 +1,89 @@
+# Deployment - Manages ReplicaSets and provides declarative updates
+# Use this instead of creating pods directly in production
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx-deployment
+  labels:
+    app: nginx
+spec:
+  # Number of pod replicas
+  replicas: 3
+
+  # Selector to identify which pods belong to this deployment
+  selector:
+    matchLabels:
+      app: nginx
+
+  # Rolling update strategy
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1        # Max number of extra pods during update
+      maxUnavailable: 1  # Max number of unavailable pods during update
+
+  # Pod template
+  template:
+    metadata:
+      labels:
+        app: nginx
+        version: v1
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:1.21
+        ports:
+        - containerPort: 80
+          name: http
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "100m"
+          limits:
+            memory: "128Mi"
+            cpu: "200m"
+        # Health checks
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 80
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 80
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        # Environment variables from ConfigMap and Secret
+        env:
+        - name: ENVIRONMENT
+          value: "production"
+
+---
+# How to use this deployment:
+#
+# 1. Create deployment:
+#    kubectl apply -f 01-basic-deployment.yml
+#
+# 2. Check deployment status:
+#    kubectl get deployments
+#    kubectl get pods
+#    kubectl describe deployment nginx-deployment
+#
+# 3. Scale deployment:
+#    kubectl scale deployment nginx-deployment --replicas=5
+#
+# 4. Update image (rolling update):
+#    kubectl set image deployment/nginx-deployment nginx=nginx:1.22
+#    kubectl rollout status deployment/nginx-deployment
+#
+# 5. Rollback if needed:
+#    kubectl rollout undo deployment/nginx-deployment
+#
+# 6. View rollout history:
+#    kubectl rollout history deployment/nginx-deployment
+#
+# 7. Delete deployment:
+#    kubectl delete deployment nginx-deployment

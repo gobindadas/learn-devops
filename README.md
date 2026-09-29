@@ -92,13 +92,59 @@ learn-devops/
 │   ├── serverless/              # Cloud Run app + deployment
 │   └── security/                # Security audit automation
 │
-└── 12-cloud-azure/              # Microsoft Azure
-    ├── cli/                     # az CLI comprehensive reference
-    ├── iam/                     # RBAC & Entra ID (Azure AD)
-    ├── networking/              # VNet & hub-spoke architecture
-    ├── serverless/              # Azure Functions examples
-    ├── security/                # Security audit automation
-    └── governance/              # Azure Policy examples
+├── 12-cloud-azure/              # Microsoft Azure
+│   ├── cli/                     # az CLI comprehensive reference
+│   ├── iam/                     # RBAC & Entra ID (Azure AD)
+│   ├── networking/              # VNet & hub-spoke architecture
+│   ├── serverless/              # Azure Functions examples
+│   ├── security/                # Security audit automation
+│   └── governance/              # Azure Policy examples
+│
+├── 13-kubernetes/               # Container Orchestration
+│   ├── basics/                  # Pods, ReplicaSets, architecture
+│   ├── deployments/             # Deployments, StatefulSets, DaemonSets
+│   ├── services/                # Services, Ingress, NetworkPolicies
+│   ├── configmaps/              # Configuration management
+│   ├── secrets/                 # Secrets & sensitive data
+│   ├── storage/                 # Persistent volumes & claims
+│   ├── helm/                    # Kubernetes package manager
+│   └── operators/               # Custom operators & CRDs
+│
+├── 14-cicd/                     # CI/CD Pipelines
+│   ├── jenkins/                 # Jenkins declarative & scripted pipelines
+│   ├── github-actions/          # GitHub Actions workflows
+│   ├── gitlab-ci/               # GitLab CI/CD pipelines
+│   └── argo-workflows/          # Argo Workflows for K8s
+│
+├── 15-kafka/                    # Apache Kafka Event Streaming
+│   ├── basics/                  # Kafka cluster, topics, architecture
+│   ├── producers/               # Producer patterns & configs
+│   ├── consumers/               # Consumer groups & patterns
+│   ├── streams/                 # Kafka Streams processing
+│   ├── connect/                 # Kafka Connect integrations
+│   └── schema-registry/         # Schema management with Avro
+│
+├── 16-message-queues/           # Message Brokers
+│   ├── rabbitmq/                # RabbitMQ (AMQP protocol)
+│   ├── redis/                   # Redis pub/sub & streams
+│   └── nats/                    # NATS cloud-native messaging
+│
+├── 17-service-mesh/             # Service Mesh
+│   ├── istio/                   # Istio traffic management, security
+│   └── linkerd/                 # Linkerd lightweight service mesh
+│
+├── 18-databases/                # Database Operations
+│   ├── postgresql/              # PostgreSQL HA, replication, backup
+│   ├── mongodb/                 # MongoDB replica sets, sharding
+│   ├── mysql/                   # MySQL replication & backup
+│   └── backup-restore/          # Common backup strategies
+│
+└── 19-elk-stack/                # Elasticsearch, Logstash, Kibana
+    ├── elasticsearch/           # Search & analytics engine
+    ├── logstash/                # Data processing pipelines
+    ├── kibana/                  # Visualization & dashboards
+    ├── filebeat/                # Lightweight log shipper
+    └── full-stack/              # Complete ELK stack setup
 ```
 
 ## Learning Path
@@ -131,22 +177,39 @@ The modules are numbered in a recommended learning order. Each builds on concept
                 ┌───────┴──────────────────────────┘
                 ▼
        ┌─────────────────┐
-       │  04-monitoring   │  Observe everything
+       │  04-monitoring   │  Observe (Prometheus, Grafana, Loki)
        └────────┬────────┘
                 │
-         ┌──────┴──────┐
-         ▼             ▼
-  ┌─────────────┐ ┌──────────┐
-  │ 05-devsecops│ │ 07-gitops│
-  └─────────────┘ └──────────┘
-                │
+         ┌──────┴──────┬─────────────────┐
+         ▼             ▼                  ▼
+  ┌─────────────┐ ┌──────────┐  ┌────────────────┐
+  │ 05-devsecops│ │ 07-gitops│  │ 19-elk-stack   │
+  └─────────────┘ └──────────┘  │ (Alternative)  │
+                │               └────────────────┘
                 ▼
-  ┌──────────────────────────────────────┐
-  │         Cloud Platforms              │
-  │  ┌────────┐ ┌──────┐ ┌───────────┐  │
-  │  │10-AWS  │ │11-GCP│ │ 12-Azure  │  │
-  │  └────────┘ └──────┘ └───────────┘  │
-  └──────────────────────────────────────┘
+       ┌─────────────────┐
+       │ 13-kubernetes   │  Container orchestration
+       └────────┬────────┘
+                │
+         ┌──────┴──────┬──────────────────┐
+         ▼             ▼                   ▼
+  ┌─────────────┐ ┌──────────┐  ┌──────────────────┐
+  │  14-cicd    │ │17-service│  │ 18-databases     │
+  │             │ │  mesh    │  │                  │
+  └──────┬──────┘ └──────────┘  └──────────────────┘
+         │
+         ├────────────┬────────────┐
+         ▼            ▼            ▼
+  ┌──────────┐ ┌──────────┐ ┌──────────┐
+  │ 15-kafka │ │16-message│ │Cloud     │
+  │          │ │  queues  │ │Platforms │
+  └──────────┘ └──────────┘ └────┬─────┘
+                                  │
+                  ┌───────────────┼───────────────┐
+                  ▼               ▼               ▼
+            ┌─────────┐     ┌─────────┐    ┌──────────┐
+            │ 10-AWS  │     │ 11-GCP  │    │ 12-Azure │
+            └─────────┘     └─────────┘    └──────────┘
 ```
 
 ### Suggested Order for Beginners
@@ -159,12 +222,19 @@ The modules are numbered in a recommended learning order. Each builds on concept
 | 2 | **06-networking** | Understand proxies, load balancing, DNS, TLS |
 | 3 | **02-terraform** | Provision infrastructure with code |
 | 3 | **03-ansible** | Configure and manage servers at scale |
-| 4 | **04-monitoring** | Set up observability (metrics, logs, alerts) |
-| 4 | **05-devsecops** | Integrate security into every stage |
-| 4 | **07-gitops** | Declarative deployments with ArgoCD |
-| 5 | **10-cloud-aws** | AWS services, IAM, VPC, Lambda, cost optimization |
-| 5 | **11-cloud-gcp** | GCP services, gcloud, Cloud Run, Workload Identity |
-| 5 | **12-cloud-azure** | Azure services, RBAC, VNet, Functions, governance |
+| 4 | **04-monitoring** | Set up observability (Prometheus, Grafana, Loki) |
+| 4 | **19-elk-stack** | Alternative logging (Elasticsearch, Kibana) |
+| 5 | **05-devsecops** | Integrate security into every stage |
+| 5 | **07-gitops** | Declarative deployments with ArgoCD |
+| 6 | **13-kubernetes** | Container orchestration with K8s, Helm |
+| 7 | **14-cicd** | CI/CD pipelines (Jenkins, GitHub Actions) |
+| 7 | **17-service-mesh** | Istio or Linkerd for microservices |
+| 8 | **18-databases** | PostgreSQL/MongoDB HA, backup, restore |
+| 8 | **15-kafka** | Event streaming and message processing |
+| 8 | **16-message-queues** | RabbitMQ, Redis, NATS |
+| 9-10 | **10-cloud-aws** | AWS services, IAM, VPC, Lambda, EKS |
+| 9-10 | **11-cloud-gcp** | GCP services, gcloud, GKE, Cloud Run |
+| 9-10 | **12-cloud-azure** | Azure services, RBAC, AKS, Functions |
 
 ## Quick Start
 
@@ -227,6 +297,27 @@ Learn Google's cloud with its unique strengths. Covers gcloud CLI, service accou
 ### 12 — Azure (Microsoft Azure)
 Navigate Microsoft's enterprise cloud. Covers az CLI, RBAC with Entra ID (Azure AD), hub-spoke VNet architecture, Azure Functions with multiple trigger types, Azure Policy for governance, and security auditing. Includes a 35-row AWS/Azure/GCP service comparison table.
 
+### 13 — Kubernetes (Container Orchestration)
+Master the industry-standard platform for deploying, scaling, and managing containerized applications. Covers pods, deployments, services, ingress, ConfigMaps, secrets, persistent storage, Helm charts, and Kubernetes operators. Essential for running containers at scale.
+
+### 14 — CI/CD (Continuous Integration & Deployment)
+Automate your software delivery pipeline. Covers Jenkins (declarative and scripted pipelines), GitHub Actions workflows, GitLab CI/CD, and Argo Workflows. Learn to build, test, scan, and deploy code automatically with industry-standard tools.
+
+### 15 — Kafka (Event Streaming)
+Build real-time data pipelines and streaming applications with Apache Kafka. Covers producers, consumers, consumer groups, Kafka Streams, Kafka Connect, schema registry, and operational best practices. Essential for event-driven architectures and high-throughput data processing.
+
+### 16 — Message Queues (Asynchronous Communication)
+Master RabbitMQ, Redis, and NATS for decoupled microservices communication. Covers task queues, pub/sub patterns, request/reply, and when to use queues vs streams. Learn the right tool for each messaging use case.
+
+### 17 — Service Mesh (Microservices Traffic Management)
+Implement Istio or Linkerd for managing, securing, and observing microservices. Covers mTLS, traffic routing (canary, blue/green), circuit breakers, observability (Prometheus, Jaeger, Kiali), and multi-cluster communication. Get advanced traffic control without code changes.
+
+### 18 — Databases (Data Persistence & Operations)
+Run databases in production with confidence. Covers PostgreSQL, MongoDB, and MySQL: high availability, replication, backup/restore, performance tuning, connection pooling, and monitoring. Learn operational best practices for stateful workloads.
+
+### 19 — ELK Stack (Centralized Logging)
+Implement Elasticsearch, Logstash, Kibana, and Filebeat for log aggregation at scale. Covers full-text search, log parsing, index lifecycle management, visualizations, alerting, and comparison with Loki. Essential for troubleshooting distributed systems.
+
 ## Enterprise Patterns Covered
 
 This project emphasizes patterns you'll encounter in production environments:
@@ -247,6 +338,13 @@ This project emphasizes patterns you'll encounter in production environments:
 | **Cost Optimization** | AWS cost scripts, cloud right-sizing |
 | **Cloud Governance** | Azure Policy, AWS IAM, GCP org policies |
 | **Serverless** | AWS Lambda, GCP Cloud Run, Azure Functions |
+| **Container Orchestration** | Kubernetes deployments, services, operators |
+| **CI/CD Automation** | Jenkins, GitHub Actions, GitLab CI |
+| **Event Streaming** | Kafka producers, consumers, streams |
+| **Message Queues** | RabbitMQ, Redis, NATS patterns |
+| **Service Mesh** | Istio traffic management, mTLS, observability |
+| **Database Operations** | Replication, backup, restore, monitoring |
+| **Centralized Logging** | ELK stack, log parsing, search, alerting |
 
 ## How to Use This Project
 

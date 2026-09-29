@@ -1,0 +1,149 @@
+# Complete ELK Stack - Elasticsearch + Logstash + Kibana + Filebeat
+# Production-ready setup for centralized logging
+
+version: '3.8'
+
+services:
+  # Elasticsearch - Search and analytics engine
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+    container_name: elasticsearch
+    hostname: elasticsearch
+    environment:
+      - node.name=elasticsearch
+      - cluster.name=docker-cluster
+      - discovery.type=single-node
+      - bootstrap.memory_lock=true
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+      - xpack.security.enabled=false
+      - xpack.security.enrollment.enabled=false
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - elasticsearch-data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    networks:
+      - elk-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  # Logstash - Data processing pipeline
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.11.0
+    container_name: logstash
+    hostname: logstash
+    volumes:
+      - ./logstash/pipeline:/usr/share/logstash/pipeline
+      - ./logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml
+    ports:
+      - "5044:5044"  # Beats input
+      - "5000:5000"  # TCP input
+      - "9600:9600"  # Monitoring API
+    environment:
+      - "LS_JAVA_OPTS=-Xmx256m -Xms256m"
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
+  # Kibana - Visualization and dashboards
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.11.0
+    container_name: kibana
+    hostname: kibana
+    ports:
+      - "5601:5601"
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - ELASTICSEARCH_USERNAME=elastic
+      - ELASTICSEARCH_PASSWORD=changeme
+    networks:
+      - elk-network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:5601/api/status || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  # Filebeat - Lightweight log shipper
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.11.0
+    container_name: filebeat
+    hostname: filebeat
+    user: root
+    volumes:
+      - ./filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - filebeat-data:/usr/share/filebeat/data
+    command: filebeat -e -strict.perms=false
+    networks:
+      - elk-network
+    depends_on:
+      logstash:
+        condition: service_started
+
+  # Sample Nginx app to generate logs
+  nginx:
+    image: nginx:alpine
+    container_name: nginx-app
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/logs:/var/log/nginx
+    networks:
+      - elk-network
+    labels:
+      co.elastic.logs/enabled: "true"
+
+volumes:
+  elasticsearch-data:
+  filebeat-data:
+
+networks:
+  elk-network:
+    driver: bridge
+
+# Usage:
+#
+# 1. Set vm.max_map_count (required for Elasticsearch):
+#    sudo sysctl -w vm.max_map_count=262144
+#    echo "vm.max_map_count=262144" | sudo tee -a /etc/sysctl.conf
+#
+# 2. Start the stack:
+#    docker-compose up -d
+#
+# 3. Wait for services (2-3 minutes):
+#    docker-compose logs -f
+#
+# 4. Access Kibana:
+#    Open http://localhost:5601
+#    Create index pattern: filebeat-*
+#
+# 5. Generate logs:
+#    curl http://localhost:8080
+#    for i in {1..100}; do curl -s http://localhost:8080 > /dev/null; done
+#
+# 6. View logs in Kibana:
+#    Menu → Discover → Select filebeat-* index
+#
+# 7. Check Elasticsearch:
+#    curl http://localhost:9200/_cluster/health?pretty
+#    curl http://localhost:9200/_cat/indices?v
+#
+# 8. Stop the stack:
+#    docker-compose down
+#
+# 9. Clean up (remove data):
+#    docker-compose down -v
